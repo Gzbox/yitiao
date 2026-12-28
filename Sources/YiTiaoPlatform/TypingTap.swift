@@ -244,6 +244,15 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   package static func marked(_ event: CGEvent) -> CGEvent? {
     guard let copy = event.copy() else { return nil }
     copy.setIntegerValueField(.eventSourceUserData, value: Stroke.mark)
+    // 这一栏只能写一次。替用户发送时存过的字已经带着另一个标记，再写会悄悄失败，只能换来源。
+    // 认不出是自己放的，就会放出去又收回来，转着圈把顺序打乱。
+    if copy.getIntegerValueField(.eventSourceUserData) != Stroke.mark, let source = CGEventSource(stateID: .hidSystemState) {
+      let flags = copy.flags
+      source.userData = Stroke.mark
+      source.localEventsSuppressionInterval = 0
+      copy.setSource(source)
+      copy.flags = flags
+    }
     return copy
   }
 

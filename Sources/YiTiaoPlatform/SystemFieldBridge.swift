@@ -21,6 +21,8 @@ public final class SystemFieldBridge: FieldBridge {
     package var verifyLimit: Duration = .milliseconds(700)
     /// 按下发送后，等目标软件把框清空。
     package var afterSend: Duration = .milliseconds(120)
+    /// 确认过回车能发送的软件不用再查，早点放出用户接着打的字。
+    package var afterKnownSend: Duration = .milliseconds(40)
     /// 再读一次框里还有没有字。空框复制不出东西，只能等到时间，所以要短。
     package var sentCheckLimit: Duration = .milliseconds(250)
     /// 发送后隔一小会儿才补打存着的字，让自动打开先准备好。
@@ -35,6 +37,7 @@ public final class SystemFieldBridge: FieldBridge {
   private let turns = Turns()
   private let caretMemory = CaretMemory()
   private var askedPermission = false
+  public var onSend: (() -> Void)?
   /// 已确认回车真能发送的软件。用户可能把发送键改成了 ⌘↩，那时回车只是换行。
   private var returnKnownToSend: Set<String> = []
   private let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -194,9 +197,11 @@ public final class SystemFieldBridge: FieldBridge {
   private func verifyAndSend(_ text: String, in target: Target) async -> FillResult {
     guard clipboard.canRead, let found = await readBack(from: target, limit: timing.verifyLimit) else { return .filledNotSent }
     guard send(.moveRight, to: target), found == Self.comparable(text), send(.send, to: target) else { return .filledNotSent }
-    await pause(timing.afterSend)
+    onSend?()
     let id = target.bundleID ?? ""
-    guard !returnKnownToSend.contains(id) else { return .sent }
+    let isKnown = returnKnownToSend.contains(id)
+    await pause(isKnown ? timing.afterKnownSend : timing.afterSend)
+    guard !isKnown else { return .sent }
     if let left = await readBack(from: target, limit: timing.sentCheckLimit) {
       _ = send(.moveRight, to: target)
       if left == Self.comparable(text) { return .filledNotSent }

@@ -22,6 +22,8 @@ public final class BarSession {
     public var copiedNoticeWithKeyboard: Duration = .milliseconds(700)
     public var undeliveredNotice: Duration = .seconds(8)
     public var notSentNotice: Duration = .seconds(4)
+    /// 按下发送后，等这么久聊天框才清空。
+    public var sendSettle: Duration = .milliseconds(40)
     /// 按回车时译文还差一点，等这么短用户感觉不到，算看过。
     public var unnoticedWait: Duration = .milliseconds(300)
     /// 自动出来的浮条字删光后隔这么久收起。输入法上屏时会先清空再写入，不能当成删光。
@@ -100,6 +102,16 @@ public final class BarSession {
     self.bridge = bridge; self.translator = translator; self.rules = rules; self.timing = timing
     autoOpen = AutoOpenGate(rules: rules)
     language = rules.defaultLanguage
+    bridge.onSend = { [weak self] in self?.sendPressed() }
+  }
+
+  /// 替用户按了回车。等聊天框清空，浮条就跟着消失；后面确认有没有发出去，不用让他等着看。
+  private func sendPressed() {
+    let turn = generation
+    Task { [timing] in
+      try? await Task.sleep(for: timing.sendSettle)
+      if turn == generation, phase == .filling { presenter?.hide() }
+    }
   }
 
   public var isFresh: Bool { !original.isEmpty && translationSource == original && !translation.isEmpty }
@@ -440,10 +452,11 @@ public final class BarSession {
       return
     }
     let sending = returnSends && !untranslated
-    presenter?.hide()
+    presenter?.stepAside()
     let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     erasing = 0
     guard turn == generation else { return }
+    presenter?.hide()
     switch result {
     case .sent: finish(); return
     case .filled:

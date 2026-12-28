@@ -41,7 +41,7 @@ https://github.com/user-attachments/assets/1e3c6b19-077e-4e95-a582-4ae409c5c767
 | 设置 | 说明 |
 |---|---|
 | 自动打开 | 先打开总开关“开始打字时自动打开”，再勾选软件。之后在里面一打字，浮条就出来，不用按快捷键 |
-| 按回车 | “填入”或“直接发送”。直接发送前会读回输入框核对，里面只有这句译文才发；有草稿或核对不上就只填入 |
+| 按回车 | “填入”或“直接发送”。直接发送前会读回输入框核对，里面只有这句译文才发；有草稿或核对不上就只填入。这期间浮条留在原处盖着，发出去才消失 |
 | 译成 | 每个软件可以译成不同的语言。在浮条里换语言，也只影响当前软件 |
 
 没列出来的软件归“其他软件”：按快捷键才打开，只填入，从不发送。
@@ -105,6 +105,7 @@ swift test                              # 规则和界面
 swift run FillHarness --dry-run         # 用假的目标软件演练，不碰键盘和剪贴板
 swift run FillHarness --count 20        # 在自己的测试窗口里发真按键，期间别动电脑
 swift run FillHarness --auto-open       # 同上，测“一打字就打开”，经过当前输入法
+swift run FillHarness --auto-open --send  # 只测直接发送，以及发完马上接着打
 ./scripts/make-release.sh <说明.md>      # 打安装包和签过名的更新清单
 swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
 ./scripts/make-demo.sh                  # 重新生成演示视频，需要 ffmpeg

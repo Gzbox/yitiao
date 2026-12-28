@@ -15,6 +15,8 @@ public final class BarPanelController: BarPresenter {
   private(set) var anchor = CGPoint.zero
   private var dragOrigin: CGPoint?
   private var isHiding = false
+  /// 键盘已经还了，画面还留着。
+  private var isAside = false
 
   public convenience init(session: BarSession) { self.init(session: session, defaults: .standard) }
 
@@ -40,6 +42,7 @@ public final class BarPanelController: BarPresenter {
   // MARK: 显示与隐藏
 
   public func show(near target: Target?, takingKeyboard: Bool) {
+    comeBack()
     prepare(near: target)
     panel.alphaValue = session.isProbing ? 0 : 1
     // 本程序没有激活，普通的 orderFront 不保证能盖住别人的窗口。
@@ -60,12 +63,32 @@ public final class BarPanelController: BarPresenter {
 
   public func hide() {
     guard panel.isVisible, !isHiding else { return }
+    comeBack()
     isHiding = true
     panel.orderOut(nil)
     isHiding = false
     view.input.backToChinese()
     // session 总是先改 phase 再调 hide，所以这里上报不会被当成“点了别处”。
     session.keyboardLost()
+  }
+
+  public func stepAside() {
+    guard panel.isVisible, !isHiding, !isAside else { return }
+    isAside = true
+    isHiding = true
+    // 键盘只有在窗口收起时才会还回去。收起后马上原样放回，中间不会画出空档。
+    panel.orderOut(nil)
+    panel.takesKeyboard = false
+    panel.ignoresMouseEvents = true
+    panel.orderFrontRegardless()
+    isHiding = false
+    session.keyboardLost()
+  }
+
+  private func comeBack() {
+    isAside = false
+    panel.takesKeyboard = true
+    panel.ignoresMouseEvents = false
   }
 
   private func keyChanged() {
@@ -78,7 +101,8 @@ public final class BarPanelController: BarPresenter {
 
   private func observe() {
     withObservationTracking {
-      view.render()
+      // 让出键盘后画面不跟着变，否则会冒出关闭按钮。
+      if isAside { _ = session.phase } else { view.render() }
       if panel.isVisible { panel.alphaValue = session.isProbing ? 0 : 1 }
     } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
@@ -190,7 +214,9 @@ final class BarPanel: NSPanel {
     initialFirstResponder = content.input
   }
 
-  override var canBecomeKey: Bool { true }
+  /// 只留画面时为 false，保证放回屏幕上不会又拿走键盘。
+  var takesKeyboard = true
+  override var canBecomeKey: Bool { takesKeyboard }
   override var canBecomeMain: Bool { false }
 
   override func becomeKey() {

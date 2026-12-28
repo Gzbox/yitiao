@@ -18,6 +18,8 @@ var count = 20
 var isUnattended = false
 /// 自动打开只测“打短词”。
 var onlyShort = false
+/// 自动打开只测“直接发送”。
+var onlySend = false
 var scenarios = Scenario.allCases
 var rest = CommandLine.arguments.dropFirst()
 var mode = "real"
@@ -38,6 +40,7 @@ while let flag = rest.popFirst() {
   case "--auto-open": mode = "auto"
   case "--unattended": isUnattended = true
   case "--short": onlyShort = true
+  case "--send": onlySend = true
   case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"
@@ -56,7 +59,7 @@ case "dry":
 case "auto":
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  Task { exit(await AutoOpenTest(count: count, onlyShort: onlyShort).run()) }
+  Task { exit(await AutoOpenTest(count: count, onlyShort: onlyShort, onlySend: onlySend).run()) }
   app.run()
 case "read":
   DryRun.printPasteboard(named: argument)

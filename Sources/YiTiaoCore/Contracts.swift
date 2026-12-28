@@ -60,9 +60,15 @@ public protocol FieldBridge: AnyObject {
   /// reviewed 表示用户已经在浮条里看过这段文字。这时他紧接着再按一次回车是要发送，填好后替他按下去，不能吃掉；
   /// 没看过的才吃掉，完成后再拦 0.3 秒。
   func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult
+  /// sending 为 true 时，替用户按下回车的那一刻。
+  var onSend: (() -> Void)? { get set }
   /// 普通复制，留在剪贴板里给用户自己粘贴。
   func copy(_ text: String)
   func openPermissionSettings()
+}
+
+extension FieldBridge {
+  public var onSend: (() -> Void)? { get { nil } set {} }
 }
 
 public enum TranslatorError: Error, Equatable { case languagePackMissing, unsupported, failed }
@@ -79,10 +85,14 @@ public protocol BarPresenter: AnyObject {
   func show(near target: Target?, takingKeyboard: Bool)
   /// 隐藏并把键盘还给原来的软件。
   func hide()
+  /// 把键盘还给原来的软件，但画面留在原处不变，直到 hide 或再次 show。
+  /// 填入要等焦点、贴字，直接发送还要全选核对一遍，这些过程不该让用户看见。
+  func stepAside()
 }
 
 extension BarPresenter {
   public func show(near target: Target?) { show(near: target, takingKeyboard: true) }
+  public func stepAside() { hide() }
 }
 
 public struct TargetLanguage: Codable, Equatable, Hashable, Identifiable, Sendable {

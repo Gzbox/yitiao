@@ -9,7 +9,8 @@ final class FakeBridge: FieldBridge {
   var fills: [(text: String, pid: pid_t, all: Bool)] = []
   var copied: [String] = []
   var collapsed = 0
-  var fillDelay: Duration = .zero
+  var fillDelay: Duration = .zero, checkDelay: Duration = .zero
+  var onSend: (() -> Void)?
   var sends: [Bool] = [], erased: [Int] = [], reviews: [Bool] = []
   var canFill = true
   func frontmostTarget() -> Target? { front }
@@ -19,6 +20,8 @@ final class FakeBridge: FieldBridge {
   func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult {
     fills.append((text, target.pid, replacingAll)); sends.append(sending); erased.append(erasing); reviews.append(reviewed)
     if fillDelay > .zero { try? await Task.sleep(for: fillDelay) }
+    if sending, fillResult == .sent { onSend?() }
+    if checkDelay > .zero { try? await Task.sleep(for: checkDelay) }
     return fillResult
   }
   func copy(_ text: String) { copied.append(text) }
@@ -47,6 +50,8 @@ final class FakePresenter: BarPresenter {
   init(_ session: BarSession) { self.session = session }
   func show(near target: Target?, takingKeyboard: Bool) { visible = true; if takingKeyboard { session.keyboardGained() } }
   func hide() { visible = false; session.keyboardLost() }
+  /// 键盘还了，画面还在。
+  func stepAside() { session.keyboardLost() }
   func userClicksElsewhere() { session.keyboardLost() }
 }
 
@@ -72,6 +77,21 @@ struct Rig {
 }
 
 @Suite(.serialized) struct BarSessionTests {
+  @Test func 填入期间浮条留着_填好才收起() async {
+    let r = Rig(); await r.openAndType("你好"); r.bridge.fillDelay = .milliseconds(120)
+    r.session.returnPressed(); await r.pause(50); #expect(r.session.phase == .filling); #expect(r.bar.visible); #expect(!r.session.hasKeyboard)
+    await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible)
+  }
+
+  @Test func 直接发送_一发出去浮条就收起_不等后面的确认() async {
+    let r = Rig(); r.session.rules.update("wx") { $0.sends = true }; r.bridge.fillResult = .sent
+    r.bridge.fillDelay = .milliseconds(100); r.bridge.checkDelay = .milliseconds(400)
+    await r.openAndType("你好"); #expect(r.session.returnSends)
+    r.session.returnPressed(); await r.pause(50); #expect(r.bar.visible)
+    await r.until("浮条收起") { !r.bar.visible }; #expect(r.session.phase == .filling)
+    await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible)
+  }
+
   @Test func 打字出译文_回车填入_不带全选() async {
     let r = Rig(); await r.openAndType("你好")
     #expect(r.session.primaryAction == .fill)

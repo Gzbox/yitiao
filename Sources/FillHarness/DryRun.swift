@@ -322,6 +322,14 @@ final class DryRun {
     let copy = TypingTap.marked(event)
     equal(copy?.getIntegerValueField(.eventSourceUserData), Stroke.mark, "补打的按键带着标记，不会又叫出一次浮条")
     equal(copy?.getIntegerValueField(.keyboardEventKeycode), 45, "补打的还是同一个键")
+    let kept = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)!
+    kept.flags = .maskShift
+    kept.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
+    let again = TypingTap.marked(kept)
+    equal(again?.getIntegerValueField(.eventSourceUserData), Stroke.mark, "发送期间存过的字，再补打时也认得出是自己放的")
+    equal(again?.getIntegerValueField(.keyboardEventKeycode), 45, "换过标记还是同一个键")
+    equal(again?.flags.contains(.maskShift), true, "换过标记，⇧ 还在")
+    equal(again?.type, .keyDown, "换过标记还是按下")
 
     // 浮条刚接过键盘时，最新的字母先留着。n=45 i=34 空格=49 退格=51
     func keys(_ list: [(CGKeyCode, Bool)]) -> [CGEvent] { list.compactMap { CGEvent(keyboardEventSource: nil, virtualKey: $0.0, keyDown: $0.1) } }

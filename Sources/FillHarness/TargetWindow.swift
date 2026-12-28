@@ -2,7 +2,11 @@ import AppKit
 
 /// 子进程收到的命令，一行一个 JSON。
 struct Command: Codable {
-  enum Name: String, Codable { case reset, state, activate, yield }
+  enum Name: String, Codable {
+    case reset, state, activate, yield
+    /// 像聊天软件那样，按回车就清空。
+    case chat
+  }
   var name: Name
   var text: String?
   var withImage: Bool?
@@ -17,6 +21,8 @@ struct WindowState: Codable {
   var returns = 0
   /// 最近一次按回车时框里的文字。
   var textAtReturn: String?
+  /// 按回车的时刻，从开机算起的秒数，两个进程通用。
+  var returnedAt: Double?
   var strayUps = 0
   var isKey = false
   var frame = CGRect.zero
@@ -35,7 +41,7 @@ func runTargetWindow(title: String) -> Never {
 private final class TargetWindow {
   private let window: NSWindow
   private let view: NSTextView
-  private var returns = 0, strayUps = 0, textAtReturn: String?
+  private var returns = 0, strayUps = 0, textAtReturn: String?, returnedAt: Double?, isChat = false
   private var down: Set<UInt16> = []
 
   init(title: String) {
@@ -67,7 +73,10 @@ private final class TargetWindow {
     // 回车只计数，不让它改动文字。
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [self] event in
       guard [36, 76].contains(event.keyCode) else { return event }
-      if event.type == .keyDown { returns += 1; textAtReturn = view.string; down.insert(event.keyCode) }
+      if event.type == .keyDown {
+        returns += 1; textAtReturn = view.string; returnedAt = ProcessInfo.processInfo.systemUptime; down.insert(event.keyCode)
+        if isChat { view.string = "" }
+      }
       else if down.remove(event.keyCode) == nil { strayUps += 1 }
       return nil
     }
@@ -94,7 +103,10 @@ private final class TargetWindow {
       returns = 0
       strayUps = 0
       textAtReturn = nil
+      returnedAt = nil
+      isChat = false
       down = []
+    case .chat: isChat = true
     case .activate:
       NSApp.activate()
       window.makeKeyAndOrderFront(nil)
@@ -105,7 +117,7 @@ private final class TargetWindow {
     }
     let range = view.selectedRange()
     let state = WindowState(text: view.string, selectionStart: range.location, selectionLength: range.length,
-                            returns: returns, textAtReturn: textAtReturn, strayUps: strayUps, isKey: window.isKeyWindow, frame: window.frame)
+                            returns: returns, textAtReturn: textAtReturn, returnedAt: returnedAt, strayUps: strayUps, isKey: window.isKeyWindow, frame: window.frame)
     let reply = (try? JSONEncoder().encode(state)) ?? Data()
     FileHandle.standardOutput.write(reply + Data("\n".utf8))
   }
