@@ -400,8 +400,9 @@ final class Runner {
     if interruption != nil { throw Interrupted() }
     if let current { _ = try await current.ask(.init(name: .yield, pid: window.pid)) }
     _ = try await window.ask(.init(name: .activate))
-    for _ in 0..<100 {
+    for round in 0..<100 {
       if frontPID() == window.pid { return }
+      if isUnattended, round == 20 { makeFrontmost(window.pid) }
       if interruption != nil { throw Interrupted() }
       await sleep(10)
     }
