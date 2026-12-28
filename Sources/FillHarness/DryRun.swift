@@ -1,0 +1,506 @@
+import AppKit
+import YiTiaoCore
+import YiTiaoPlatform
+
+/// 用假的目标软件和临时命名剪贴板跑完整流程。不发按键、不抢焦点、不碰通用剪贴板。
+final class DryRun {
+  private var passed = 0
+  private var failed = 0
+
+  func run() async -> Int32 {
+    let groups: [(String, () async -> Void)] = [
+      ("窗口坐标", windowFrames), ("回车拦截的判断", returnFilter), ("按键事件的内容", strokes),
+      ("跨进程延迟取译文", crossProcess),
+      ("填入", fills), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
+      ("剪贴板读取被拒", denied), ("带入", bringIns), ("取消全选", collapse),
+    ]
+    for (name, body) in groups {
+      let before = failed, start = ContinuousClock.now
+      await body()
+      print("\(failed == before ? "通过" : "失败")  \(name)  \(start.duration(to: .now).ms) ms")
+    }
+    print("合计：通过 \(passed) 项，失败 \(failed) 项")
+    return failed == 0 ? 0 : 1
+  }
+
+  private func expect(_ ok: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
+    if ok { passed += 1; return }
+    failed += 1
+    print("  ✗ \(what)  \(detail())")
+  }
+  private func equal<T: Equatable>(_ got: T, _ want: T, _ what: String) { expect(got == want, what, "得到 \(got)，应为 \(want)") }
+
+  // MARK: 纯逻辑
+
+  private func windowFrames() async {
+    func window(_ pid: Int, _ layer: Int, _ r: CGRect, alpha: Double = 1) -> [String: Any] {
+      [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
+       kCGWindowBounds as String: r.dictionaryRepresentation]
+    }
+    let list = [
+      window(9, 0, CGRect(x: 0, y: 0, width: 800, height: 600)),
+      window(7, 25, CGRect(x: 0, y: 0, width: 800, height: 600)),
+      window(7, 0, CGRect(x: 0, y: 0, width: 800, height: 600), alpha: 0),
+      window(7, 0, CGRect(x: 50, y: 50, width: 90, height: 24)),
+      window(7, 0, CGRect(x: 100, y: 200, width: 900, height: 700)),
+      window(7, 0, CGRect(x: 0, y: 0, width: 1000, height: 800)),
+    ]
+    let main = WindowLocator.frontWindowFrame(of: 7, in: list, mainDisplayHeight: 1117)
+    equal(main, CGRect(x: 100, y: 217, width: 900, height: 700), "主屏窗口，跳过别的程序、浮层、透明和小窗口")
+    // 副屏在主屏上方：CG 的 y 为负，AppKit 的 y 大于主屏高度。
+    let above = [window(7, 0, CGRect(x: -300, y: -1000, width: 600, height: 400))]
+    equal(WindowLocator.frontWindowFrame(of: 7, in: above, mainDisplayHeight: 1117), CGRect(x: -300, y: 1717, width: 600, height: 400), "副屏在上方")
+    let below = [window(7, 0, CGRect(x: 0, y: 1200, width: 600, height: 400))]
+    equal(WindowLocator.frontWindowFrame(of: 7, in: below, mainDisplayHeight: 1117), CGRect(x: 0, y: -483, width: 600, height: 400), "副屏在下方")
+    equal(WindowLocator.frontWindowFrame(of: 1, in: list, mainDisplayHeight: 1117), nil, "没有窗口")
+  }
+
+  private func returnFilter() async {
+    let t = ContinuousClock.now, end = t + .seconds(1), before = t, after = end + .milliseconds(1)
+    var f = ReturnKeyFilter(releaseAt: end)
+    equal(f.swallows(key: 0, isDown: true, isRepeat: false, at: before), false, "别的键放行")
+    equal(f.swallows(key: 36, isDown: true, isRepeat: false, at: before), true, "吃掉回车按下")
+    equal(f.swallows(key: 36, isDown: false, isRepeat: false, at: before), true, "吃掉回车抬起")
+    equal(f.swallows(key: 76, isDown: true, isRepeat: false, at: before), true, "吃掉小键盘回车按下")
+    equal(f.swallows(key: 76, isDown: true, isRepeat: true, at: after), true, "按住不放：放开后的连发也吃掉")
+    equal(f.swallows(key: 76, isDown: false, isRepeat: false, at: after), true, "按住不放：放开后的抬起也吃掉")
+    equal(f.held, [], "没有残留")
+    equal(f.swallows(key: 76, isDown: true, isRepeat: false, at: after), false, "放开后新按的回车放行")
+    equal(f.swallows(key: 76, isDown: false, isRepeat: false, at: after), false, "对应的抬起也放行")
+    var g = ReturnKeyFilter(releaseAt: end, held: [36])
+    equal(g.swallows(key: 36, isDown: true, isRepeat: true, at: after), true, "开始前就按着的键，连发吃掉")
+    equal(g.swallows(key: 36, isDown: true, isRepeat: false, at: after), false, "抬起事件丢了，新的一次按下仍放行")
+    equal(g.held, [], "放行后不再算按着")
+  }
+
+  /// 只构造事件，不发送。
+  private func strokes() async {
+    let wants: [(Stroke, String, NSEvent.ModifierFlags)] = [
+      (.selectAll, "a", .command), (.copy, "c", .command), (.paste, "v", .command), (.moveRight, "\u{F703}", [])]
+    for (stroke, characters, modifiers) in wants {
+      guard let events = stroke.events(), events.count == 2 else { expect(false, "\(stroke) 造不出事件"); continue }
+      equal(events.map(\.type), [.keyDown, .keyUp], "\(stroke) 有按下也有抬起")
+      for event in events {
+        let seen = NSEvent(cgEvent: event)
+        equal(seen?.charactersIgnoringModifiers, characters, "\(stroke) 的字符")
+        equal(seen?.modifierFlags.intersection([.command, .shift, .control, .option]), modifiers, "\(stroke) 的修饰键")
+        equal(event.getIntegerValueField(.eventSourceUserData), Stroke.mark, "\(stroke) 带着自己的记号")
+      }
+    }
+  }
+
+  // MARK: 剪贴板
+
+  /// 真正隔着进程取一次，验证延迟提供和标记。
+  private func crossProcess() async {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let clipboard = Clipboard(pasteboard) { .alwaysAllow }
+    let text = "第一行 👋\nline 2"
+    let offer = clipboard.offer(text)
+    let count = pasteboard.changeCount
+    await sleep(100)
+    equal(offer.isTaken, false, "没人来取时不算取走")
+    let output = await Self.readInChild(pasteboard.name.rawValue)
+    let lines = output.split(separator: "\n", maxSplits: 1).map(String.init)
+    equal(offer.isTaken, true, "子进程取走后能知道")
+    equal(lines.last, text, "子进程读到译文")
+    for marker in [NSPasteboard.PasteboardType.transient, .concealed, .autoGenerated] {
+      expect(lines.first?.contains(marker.rawValue) == true, "子进程看得到标记 \(marker.rawValue)", output)
+    }
+    equal(pasteboard.changeCount, count, "取走不改变 changeCount")
+  }
+
+  static func printPasteboard(named name: String) {
+    let pasteboard = NSPasteboard(name: .init(name))
+    print((pasteboard.types ?? []).map(\.rawValue).joined(separator: " "))
+    print(pasteboard.string(forType: .string) ?? "", terminator: "")
+  }
+
+  private static func readInChild(_ name: String) async -> String {
+    await withCheckedContinuation { done in
+      let process = Process(), pipe = Pipe()
+      process.executableURL = Bundle.main.executableURL
+      process.arguments = ["--read-pasteboard", name]
+      process.standardOutput = pipe
+      process.terminationHandler = { _ in
+        done.resume(returning: String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+      }
+      do { try process.run() } catch { process.terminationHandler = nil; done.resume(returning: "启动失败：\(error)") }
+    }
+  }
+
+  // MARK: 填入
+
+  private func fills() async {
+    let rig = Rig()
+    let result = await rig.fill("Hello")
+    equal(result.0, .filled, "空框填入")
+    equal(rig.text, "Hello", "空框填入的文字")
+    equal(rig.strokes, [.paste], "空框只按 ⌘V")
+    expect(result.1 < 500, "空框填入不让人等", "\(result.1) ms")
+    equal(rig.returns.map(\.released), [.milliseconds(300)], "填完再拦 0.3 秒")
+
+    let all = Rig(text: "中文原文")
+    equal(await all.fill("English", replacingAll: true).0, .filled, "整段替换")
+    equal(all.text, "English", "整段替换的文字")
+    equal(all.strokes, [.selectAll, .paste], "先全选再粘贴")
+
+    let append = Rig(text: "已有 ")
+    equal(await append.fill("more").0, .filled, "追加")
+    equal(append.text, "已有 more", "追加不动原有文字")
+
+    let slow = Rig()
+    slow.latency = .milliseconds(1500)
+    equal(await slow.fill("slow").0, .filled, "目标软件慢 1.5 秒")
+    await slow.idle()
+    equal(slow.text, "slow", "慢的软件也贴进译文")
+    await sleep(500)
+    expect(slow.clipboard != slow.original, "刚被取走时不急着恢复，免得再读一遍读到旧内容")
+    await slow.untilRestored()
+    equal(slow.clipboard, slow.original, "慢的软件之后也恢复剪贴板")
+  }
+
+  private func restores() async {
+    let rig = Rig()
+    let start = ContinuousClock.now
+    _ = await rig.fill("Hello")
+    expect(rig.clipboard != rig.original, "返回时还没恢复")
+    await rig.untilRestored()
+    let took = start.duration(to: .now).ms
+    equal(rig.clipboard, rig.original, "多个条目、图片、自定义类型、保密标记都原样恢复")
+    expect(took >= 1000 && took < 1600, "粘贴 1 秒后才恢复", "\(took) ms")
+
+    let twice = Rig()
+    _ = await twice.fill("A")
+    await sleep(400)
+    _ = await twice.fill("B")
+    await sleep(800)
+    expect(twice.clipboard != twice.original, "第一次的恢复不会冲掉第二次的译文")
+    await twice.untilRestored()
+    equal(twice.text, "AB", "连续两次填入的文字")
+    equal(twice.clipboard, twice.original, "连续两次填入后恢复成最初的内容")
+
+    let together = Rig()
+    async let a = together.fill("A"), b = together.fill("B")
+    _ = await (a, b)
+    await together.untilRestored()
+    equal(together.text.sorted(), ["A", "B"], "同时发起两次也排队执行")
+    equal(together.clipboard, together.original, "同时发起两次后恢复")
+
+    let user = Rig()
+    _ = await user.fill("Hello")
+    user.pasteboard.clearContents()
+    user.pasteboard.setString("用户新复制的", forType: .string)
+    await sleep(1300)
+    equal(user.pasteboard.string(forType: .string), "用户新复制的", "期间复制了新内容就不恢复")
+
+    let abandoned = Rig()
+    _ = await abandoned.fill("A")
+    abandoned.front = 1
+    equal(await abandoned.fill("B").0, .targetChanged, "第二次填入时窗口变了")
+    await abandoned.untilRestored()
+    equal(abandoned.clipboard, abandoned.original, "第二次没填成，第一次欠的仍会恢复")
+
+    let copied = Rig()
+    _ = await copied.fill("A")
+    copied.bridge.copy("留给用户")
+    await sleep(1300)
+    equal(copied.pasteboard.string(forType: .string), "留给用户", "copy 的内容不会被恢复冲掉")
+
+    let empty = Rig(clipboard: ClipboardSnapshot(items: []))
+    _ = await empty.fill("A")
+    await sleep(1300)
+    equal(empty.pasteboard.types ?? [], [], "原来是空的就恢复成空的")
+  }
+
+  private func fillFailures() async {
+    let deaf = Rig()
+    deaf.ignoresPaste = true
+    let result = await deaf.fill("Hello")
+    equal(result.0, .notConsumed, "没人来取")
+    expect(result.1 >= 1900 && result.1 <= 2150, "最多等 2 秒", "\(result.1) ms")
+    equal(deaf.returns.map(\.released), [.milliseconds(300)], "超时后多拦 0.3 秒，等浮条拿回键盘")
+    await sleep(1200)
+    equal(deaf.pasteboard.string(forType: .string), "Hello", "没取走就不恢复，免得迟到的粘贴贴进旧内容")
+
+    let away = Rig()
+    away.front = 1
+    equal(await away.fill("Hello").0, .targetChanged, "一开始就不在目标窗口")
+    equal(away.strokes, [], "窗口变了不发任何按键")
+    equal(away.clipboard, away.original, "窗口变了不碰剪贴板")
+    equal(away.returns.map(\.released), [.zero], "窗口变了立刻放开回车")
+
+    let mid = Rig(text: "原文")
+    mid.onStroke = { if $0 == .selectAll { mid.front = 1 } }
+    equal(await mid.fill("Hello", replacingAll: true).0, .targetChanged, "全选之后窗口变了")
+    equal(mid.strokes, [.selectAll], "不再粘贴")
+    equal(mid.clipboard, mid.original, "剪贴板没动过")
+
+    let late = Rig()
+    late.latency = .milliseconds(300)
+    late.onStroke = { if $0 == .paste { late.front = 1 } }
+    equal(await late.fill("Hello").0, .filled, "粘贴之后才切走，译文仍被取走")
+    equal(late.returns.first?.calls, [.zero, .zero], "切走后不再吞用户在别处按的回车")
+
+    let noTrust = Rig()
+    noTrust.trusted = false
+    equal(await noTrust.fill("Hello").0, .needsPermission, "没有权限")
+    equal(noTrust.returns.count, 0, "没有权限时不尝试拦键")
+    equal(await noTrust.bridge.bringIn(from: noTrust.target), .needsPermission, "没有权限不能带入")
+    equal(noTrust.strokes, [], "没有权限不发按键")
+
+    let noTap = Rig()
+    noTap.canBlock = false
+    equal(await noTap.fill("Hello").0, .needsPermission, "拦不住回车就不填")
+    equal(noTap.strokes, [], "拦不住回车时不发按键")
+  }
+
+  private func readiness() async {
+    let bar = Rig()
+    bar.barHasKeyboard = true
+    after(200) { bar.barHasKeyboard = false }
+    var result = await bar.fill("Hello")
+    equal(result.0, .filled, "浮条晚一点才放开键盘")
+    expect((bar.strokeTimes.first ?? 0) >= 280, "放开后再稳 80 毫秒才发", "\(bar.strokeTimes) ms")
+
+    let keys = Rig()
+    keys.modifiers = [.maskControl, .maskShift]
+    after(300) { keys.modifiers = [] }
+    result = await keys.fill("Hello")
+    equal(result.0, .filled, "等用户松开快捷键")
+    expect((keys.strokeTimes.first ?? 0) >= 380, "松开后才发", "\(keys.strokeTimes) ms")
+
+    let stuck = Rig()
+    stuck.modifiers = [.maskCommand]
+    result = await stuck.fill("Hello")
+    equal(result.0, .notConsumed, "一直不松手")
+    expect(result.1 < 1200, "等修饰键有上限", "\(result.1) ms")
+    equal(stuck.strokes, [], "没松手就不发")
+    equal(stuck.clipboard, stuck.original, "没松手不碰剪贴板")
+
+    let own = Rig()
+    own.front = ProcessInfo.processInfo.processIdentifier
+    equal(await own.fill("Hello").0, .filled, "本程序被推到前台时把焦点让回去")
+    equal(own.activated, [own.target.pid], "只让一次")
+  }
+
+  private func denied() async {
+    let rig = Rig(text: "原文")
+    rig.behavior = .alwaysDeny
+    equal(await rig.fill("Hello", replacingAll: true).0, .filled, "始终拒绝时照样能填入")
+    equal(rig.text, "Hello", "始终拒绝时的文字")
+    await sleep(1200)
+    equal(rig.pasteboard.string(forType: .string), "Hello", "存不了旧内容，就把译文留在剪贴板里")
+    let before = rig.pasteboard.changeCount, sent = rig.strokes.count
+    equal(await rig.bridge.bringIn(from: rig.target), .clipboardDenied, "始终拒绝时不能带入")
+    equal(rig.pasteboard.changeCount, before, "不能带入时不碰剪贴板")
+    equal(rig.strokes.count, sent, "不能带入时不发按键")
+  }
+
+  // MARK: 带入
+
+  private func bringIns() async {
+    func check(_ what: String, _ want: BringInResult, write: ((NSPasteboard) -> Void)?) async {
+      let rig = Rig(text: "x")
+      rig.writeCopy = write
+      let start = ContinuousClock.now
+      equal(await rig.bridge.bringIn(from: rig.target), want, what)
+      expect(start.duration(to: .now).ms < 1600, "\(what)：不久等", "\(start.duration(to: .now).ms) ms")
+      if want == .nothing {
+        equal(rig.strokes, [.selectAll, .copy, .moveRight], "\(what)：取消全选")
+      } else {
+        equal(rig.strokes, [.selectAll, .copy], "\(what)：保持全选")
+      }
+      equal(rig.clipboard, rig.original, "\(what)：剪贴板已恢复")
+    }
+    let late = Rig(text: "用户的草稿")
+    late.latency = .milliseconds(1500)
+    equal(await late.bridge.bringIn(from: late.target), .nothing, "目标软件太慢，没取到")
+    // 用户接着在浮条里打字，这几秒里慢的软件会把手上的按键处理完。
+    await late.idle()
+    late.latency = .milliseconds(20)
+    equal(await late.fill("New").0, .filled, "没取到之后照常填入")
+    await late.idle()
+    equal(late.text, "用户的草稿New", "没取到之后再填入，草稿还在")
+
+    let png = Rig.png, plain = "明天下午的会\n改到周四"
+    let rich = NSAttributedString(string: plain)
+    let all = NSRange(location: 0, length: rich.length)
+    let rtf = try! rich.data(from: all, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    func put(_ pasteboard: NSPasteboard, _ parts: [(NSPasteboard.PasteboardType, Data)]) {
+      let item = NSPasteboardItem()
+      for (type, data) in parts { item.setData(data, forType: type) }
+      pasteboard.clearContents()
+      pasteboard.writeObjects([item])
+    }
+    func utf8(_ s: String) -> Data { Data(s.utf8) }
+
+    await check("纯文字", .text(plain)) { put($0, [(.string, utf8(plain))]) }
+    await check("文字附带 RTF、HTML、私有类型", .text(plain)) {
+      put($0, [(.rtf, rtf), (.html, utf8("<p>明天下午的会<br>改到周四</p>")), (.string, utf8(plain)), (.init("com.tencent.private"), utf8("?"))])
+    }
+    await check("没有附件的 RTFD", .text(plain)) { put($0, [(.rtfd, rich.rtfd(from: all)!), (.string, utf8(plain))]) }
+    await check("什么都没复制到", .nothing, write: nil)
+    await check("空字符串", .nothing) { put($0, [(.string, Data())]) }
+    await check("图片", .hasAttachments(nil)) { put($0, [(.png, png)]) }
+    await check("文字加图片", .hasAttachments("看这个")) { put($0, [(.string, utf8("看这个\u{FFFC}")), (.tiff, png)]) }
+    await check("文件", .hasAttachments("a.txt")) { put($0, [(.fileURL, utf8("file:///tmp/a.txt")), (.string, utf8("a.txt"))]) }
+    await check("网页编辑框里的图片", .hasAttachments("看")) { put($0, [(.html, utf8("看<IMG src='x'>")), (.string, utf8("看"))]) }
+    await check("只有不认识的类型", .hasAttachments(nil)) { put($0, [(.init("com.tencent.private"), utf8("?"))]) }
+    let mixed = NSMutableAttributedString(string: "看")
+    let wrapper = FileWrapper(regularFileWithContents: png)
+    wrapper.preferredFilename = "a.png"
+    mixed.append(NSAttributedString(attachment: NSTextAttachment(fileWrapper: wrapper)))
+    let rtfd = mixed.rtfd(from: NSRange(location: 0, length: mixed.length))!
+    await check("RTFD 里有图片", .hasAttachments("看")) { put($0, [(.rtfd, rtfd), (.string, utf8("看"))]) }
+    await check("先清空、过一会儿才写入", .text(plain)) { pasteboard in
+      pasteboard.clearContents()
+      after(60) { pasteboard.setString(plain, forType: .string) }
+    }
+
+    let early = Rig(text: "x")
+    early.onStroke = { if $0 == .selectAll { early.front = 1 } }
+    equal(await early.bridge.bringIn(from: early.target), .targetChanged, "全选之后窗口变了")
+    equal(early.strokes, [.selectAll], "全选之后窗口变了：不再复制")
+    equal(early.clipboard, early.original, "全选之后窗口变了：剪贴板没动过")
+
+    let away = Rig(text: "x")
+    away.onStroke = { if $0 == .copy { away.front = 1 } }
+    equal(await away.bridge.bringIn(from: away.target), .targetChanged, "复制时窗口变了")
+    equal(away.clipboard, away.original, "复制时窗口变了：剪贴板已恢复")
+
+    let flow = Rig(text: "中文")
+    _ = await flow.fill("先填一句", replacingAll: true)
+    equal(await flow.bridge.bringIn(from: flow.target), .text("先填一句"), "刚填完马上带入")
+    equal(flow.clipboard, flow.original, "刚填完马上带入：恢复的是最初的内容，不是译文")
+  }
+
+  private func collapse() async {
+    let rig = Rig(text: "原文")
+    await rig.bridge.collapseSelection(in: rig.target)
+    equal(rig.strokes, [.moveRight], "按一次右方向键")
+    rig.front = 1
+    await rig.bridge.collapseSelection(in: rig.target)
+    equal(rig.strokes.count, 1, "窗口变了不发按键")
+  }
+}
+
+/// 一个假的目标软件，加上接在它身上的 bridge。
+private final class Rig {
+  let pasteboard = NSPasteboard.withUniqueName()
+  let target = Target(pid: 4242, bundleID: "test", name: "假目标", windowFrame: nil)
+  let original: ClipboardSnapshot
+  private(set) var bridge: SystemFieldBridge!
+
+  var text: String
+  var selected = false
+  var latency: Duration = .milliseconds(20)
+  var ignoresPaste = false
+  var writeCopy: ((NSPasteboard) -> Void)?
+  var onStroke: ((Stroke) -> Void)?
+
+  var front: pid_t? = 4242
+  var trusted = true, canBlock = true, barHasKeyboard = false
+  var modifiers: CGEventFlags = []
+  var behavior = NSPasteboard.AccessBehavior.alwaysAllow
+
+  private(set) var strokes: [Stroke] = []
+  private(set) var strokeTimes: [Int] = []
+  private(set) var activated: [pid_t] = []
+  private(set) var returns: [FakeReturns] = []
+  private var started = ContinuousClock.now
+  private var work: Task<Void, Never>?
+
+  static let png: Data = {
+    let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    return image.representation(using: .png, properties: [:])!
+  }()
+
+  /// 默认的“用户原有内容”：两个条目，含图片、自定义类型和空的保密标记。
+  static let rich = ClipboardSnapshot(items: [
+    [.init(type: .png, data: png), .init(type: .init("com.example.custom"), data: Data([0, 1, 2, 255]))],
+    [.init(type: .string, data: Data("用户原来复制的".utf8)), .init(type: .concealed, data: Data())],
+  ])
+
+  init(text: String = "", clipboard: ClipboardSnapshot = Rig.rich) {
+    self.text = text
+    original = clipboard
+    clipboard.write(to: pasteboard)
+    writeCopy = { [unowned self] in $0.clearContents(); $0.setString(self.text, forType: .string) }
+    let port = SystemPort(
+      isTrusted: { [unowned self] in trusted }, frontmostPID: { [unowned self] in front },
+      hasOwnKeyWindow: { [unowned self] in barHasKeyboard }, heldModifiers: { [unowned self] in modifiers },
+      activate: { [unowned self] in activated.append($0); front = $0 }, press: { [unowned self] in press($0, $1) },
+      blockReturns: { [unowned self] _ in
+        guard canBlock else { return nil }
+        returns.append(FakeReturns())
+        return returns.last
+      })
+    bridge = SystemFieldBridge(pasteboard: pasteboard, port: port, accessBehavior: { [unowned self] in behavior })
+  }
+
+  isolated deinit { pasteboard.releaseGlobally() }
+
+  var clipboard: ClipboardSnapshot? { ClipboardSnapshot.take(from: pasteboard) }
+
+  func fill(_ text: String, replacingAll: Bool = false) async -> (FillResult, Int) {
+    started = .now
+    let start = started
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll)
+    let ms = start.duration(to: .now).ms
+    await idle()
+    return (result, ms)
+  }
+
+  /// 等假目标处理完手上的按键。
+  func idle() async { if !ignoresPaste { await work?.value } }
+
+  /// 只看 changeCount 等恢复。直接读内容会触发延迟提供，算成“被取走”。
+  func untilRestored() async {
+    let count = pasteboard.changeCount
+    for _ in 0..<250 where pasteboard.changeCount == count { await sleep(10) }
+  }
+
+  private func press(_ stroke: Stroke, _ pid: pid_t) -> Bool {
+    precondition(pid == target.pid)
+    strokes.append(stroke)
+    strokeTimes.append(started.duration(to: .now).ms)
+    onStroke?(stroke)
+    work = Task { [previous = work, latency] in
+      await previous?.value
+      try? await Task.sleep(for: latency)
+      handle(stroke)
+    }
+    return true
+  }
+
+  private func handle(_ stroke: Stroke) {
+    switch stroke {
+    case .selectAll: selected = true
+    case .moveRight: selected = false
+    case .copy: writeCopy?(pasteboard)
+    case .paste:
+      guard !ignoresPaste, let new = pasteboard.string(forType: .string) else { return }
+      text = selected ? new : text + new
+      selected = false
+    }
+  }
+}
+
+private final class FakeReturns: ReturnBlocking {
+  private(set) var calls: [Duration] = []
+  var released: Duration? { calls.last }
+  func release(after: Duration) { calls.append(after) }
+}
+
+func sleep(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+
+private func after(_ ms: Int, _ body: @escaping () -> Void) {
+  Task { await sleep(ms); body() }
+}
+
+extension Duration {
+  var ms: Int { Int(components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000) }
+}

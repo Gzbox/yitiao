@@ -1,0 +1,193 @@
+import AppKit
+import Observation
+import YiTiaoCore
+
+/// 浮条窗口：显示位置、键盘焦点。
+public final class BarPanelController: BarPresenter {
+  private static let offsetKey = "YiTiao.barOffset."
+
+  let panel: BarPanel
+  let view: BarView
+  private let session: BarSession
+  private let defaults: UserDefaults
+  private var target: Target?
+  /// 想放的位置。实际位置可能因为放不下而临时挪开，内容变短后会回来。
+  private(set) var anchor = CGPoint.zero
+  private var dragOrigin: CGPoint?
+  private var isHiding = false
+
+  public convenience init(session: BarSession) { self.init(session: session, defaults: .standard) }
+
+  init(session: BarSession, defaults: UserDefaults) {
+    self.session = session
+    self.defaults = defaults
+    view = BarView(session: session)
+    panel = BarPanel(content: view)
+    panel.onKeyChange = { [weak self] in self?.keyChanged() }
+    view.onResize = { [weak self] in self?.position() }
+    view.onDrag = { [weak self] in self?.drag(by: $0, ended: $1) }
+    observe()
+  }
+
+  // MARK: 显示与隐藏
+
+  public func show(near target: Target?, takingKeyboard: Bool) {
+    prepare(near: target)
+    // 本程序没有激活，普通的 orderFront 不保证能盖住别人的窗口。
+    panel.orderFrontRegardless()
+    guard takingKeyboard else { return }
+    panel.makeKey()
+    // 已经在打字时再设一次，可能打断没选定的拼音。
+    if panel.firstResponder !== view.input { panel.makeFirstResponder(view.input) }
+    if panel.isKeyWindow, !session.hasKeyboard { session.keyboardGained() }
+  }
+
+  /// 露面前先把内容和位置备好，否则会闪一下上次的内容。
+  func prepare(near target: Target?) {
+    if target != self.target || !panel.isVisible { place(for: target) }
+    view.render()
+    position()
+  }
+
+  public func hide() {
+    guard panel.isVisible, !isHiding else { return }
+    isHiding = true
+    panel.orderOut(nil)
+    isHiding = false
+    // session 总是先改 phase 再调 hide，所以这里上报不会被当成“点了别处”。
+    session.keyboardLost()
+  }
+
+  private func keyChanged() {
+    if panel.isKeyWindow {
+      session.keyboardGained()
+    } else if !isHiding, panel.isVisible {
+      session.keyboardLost()
+    }
+  }
+
+  private func observe() {
+    withObservationTracking { view.render() } onChange: { [weak self] in
+      Task { @MainActor in self?.observe() }
+    }
+  }
+
+  // MARK: 位置
+
+  private func place(for target: Target?) {
+    // 没有可存的软件标识时，也别在同一个窗口里丢掉刚拖好的位置。
+    if let target, target == self.target, anchor != .zero { return }
+    self.target = target
+    let window = target?.windowFrame ?? screen(for: nil)?.visibleFrame ?? .zero
+    if let key = offsetKey(target), let saved = defaults.array(forKey: key) as? [Double], saved.count == 2 {
+      anchor = CGPoint(x: window.minX + saved[0], y: window.minY + saved[1])
+    } else {
+      anchor = BarPlacement.defaultAnchor(in: window, width: BarView.width, maxBelow: BarView.maxBelow)
+    }
+  }
+
+  private func offsetKey(_ target: Target?) -> String? {
+    guard let target, target.windowFrame != nil, let id = target.bundleID else { return nil }
+    return Self.offsetKey + id
+  }
+
+  /// 目标窗口所在的屏幕；不知道窗口在哪时用鼠标所在的屏幕。
+  private func screen(for window: CGRect?) -> NSScreen? {
+    let screens = NSScreen.screens
+    if let window {
+      func overlap(_ screen: NSScreen) -> CGFloat {
+        let shared = screen.frame.intersection(window)
+        return shared.isNull ? 0 : shared.width * shared.height
+      }
+      if let best = screens.max(by: { overlap($0) < overlap($1) }), overlap(best) > 0 { return best }
+    }
+    return screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? screens.first
+  }
+
+  private func clamped(_ point: CGPoint) -> CGPoint {
+    // 拖到另一块屏幕时以浮条自己所在的屏幕为准。
+    let bar = BarPlacement.frame(point, above: view.above, below: view.below, width: BarView.width)
+    guard let screen = screen(for: bar) else { return point }
+    let area = BarPlacement.area(screen: screen.frame, visible: screen.visibleFrame, window: target?.windowFrame)
+    return BarPlacement.clamp(point, above: view.above, below: view.below, width: BarView.width, area: area)
+  }
+
+  private func position() {
+    let frame = BarPlacement.frame(clamped(anchor), above: view.above, below: view.below, width: BarView.width)
+    guard panel.frame != frame else { return }
+    let resized = panel.frame.size != frame.size
+    panel.setFrame(frame, display: true)
+    if resized { panel.invalidateShadow() }
+  }
+
+  func drag(by offset: CGSize, ended: Bool) {
+    let origin = dragOrigin ?? clamped(anchor)
+    dragOrigin = ended ? nil : origin
+    guard offset != .zero else { return }
+    anchor = clamped(CGPoint(x: origin.x + offset.width, y: origin.y + offset.height))
+    position()
+    guard ended, let key = offsetKey(target), let window = target?.windowFrame else { return }
+    defaults.set([Double(anchor.x - window.minX), Double(anchor.y - window.minY)], forKey: key)
+  }
+}
+
+/// 能接收键盘、但不激活本程序的窗口。这样隐藏后键盘自动回到原来的软件。
+final class BarPanel: NSPanel {
+  var onKeyChange: (() -> Void)?
+
+  init(content: BarView) {
+    super.init(contentRect: content.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    title = "翻译浮条"
+    isFloatingPanel = true
+    level = .floating
+    collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    // 本程序从不激活，默认的“失活就隐藏”会让浮条永远不出现。
+    hidesOnDeactivate = false
+    // 点按钮、拖动时不抢键盘；否则按下的瞬间按钮就会换成别的内容，点击落空。
+    becomesKeyOnlyIfNeeded = true
+    isReleasedWhenClosed = false
+    isRestorable = false
+    animationBehavior = .none
+    isOpaque = false
+    backgroundColor = .clear
+    hasShadow = true
+
+    let background = NSVisualEffectView(frame: content.frame)
+    background.material = .popover
+    background.blendingMode = .behindWindow
+    // 本程序从不激活，跟随窗口状态会一直是失活的灰色。
+    background.state = .active
+    background.maskImage = Self.mask(radius: BarView.cornerRadius)
+    content.frame = background.bounds
+    content.autoresizingMask = [.width, .height]
+    background.addSubview(content)
+    contentView = background
+    initialFirstResponder = content.input
+  }
+
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { false }
+
+  override func becomeKey() {
+    super.becomeKey()
+    onKeyChange?()
+  }
+
+  override func resignKey() {
+    super.resignKey()
+    onKeyChange?()
+  }
+
+  /// 窗口阴影会跟着这个形状走。
+  private static func mask(radius: CGFloat) -> NSImage {
+    let edge = radius * 2 + 1
+    let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+      NSColor.black.setFill()
+      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+      return true
+    }
+    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+    image.resizingMode = .stretch
+    return image
+  }
+}

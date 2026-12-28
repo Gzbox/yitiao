@@ -1,0 +1,379 @@
+import Foundation
+import Testing
+@testable import YiTiaoCore
+
+final class FakeBridge: FieldBridge {
+  var front: Target? = Target(pid: 1, bundleID: "wx", name: "微信", windowFrame: nil)
+  var bringInResult: BringInResult = .nothing
+  var fillResult: FillResult = .filled
+  var fills: [(text: String, pid: pid_t, all: Bool)] = []
+  var copied: [String] = []
+  var collapsed = 0
+  var fillDelay: Duration = .zero
+  var canFill = true
+  func frontmostTarget() -> Target? { front }
+  func bringIn(from target: Target) async -> BringInResult { bringInResult }
+  var onCollapse: (() -> Void)?
+  func collapseSelection(in target: Target) async { onCollapse?(); collapsed += 1 }
+  func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult {
+    fills.append((text, target.pid, replacingAll))
+    if fillDelay > .zero { try? await Task.sleep(for: fillDelay) }
+    return fillResult
+  }
+  func copy(_ text: String) { copied.append(text) }
+  func openPermissionSettings() {}
+}
+
+final class FakeTranslator: Translator {
+  var delay: Duration = .zero
+  var error: TranslatorError?
+  var requests: [String] = []
+  func translate(_ text: String, to language: TargetLanguage) async throws -> String {
+    requests.append(text)
+    let delay = delay, error = error
+    // 模拟不理会取消的引擎。
+    await Task { try? await Task.sleep(for: delay) }.value
+    if let error { throw error }
+    return "\(language.code):\(text)"
+  }
+  func offerDownload(for language: TargetLanguage) {}
+}
+
+/// 像真窗口一样，显示和隐藏会带来键盘焦点变化。
+final class FakePresenter: BarPresenter {
+  unowned let session: BarSession
+  var visible = false
+  init(_ session: BarSession) { self.session = session }
+  func show(near target: Target?, takingKeyboard: Bool) { visible = true; if takingKeyboard { session.keyboardGained() } }
+  func hide() { visible = false; session.keyboardLost() }
+  func userClicksElsewhere() { session.keyboardLost() }
+}
+
+struct Rig {
+  let bridge = FakeBridge(), translator = FakeTranslator()
+  let session: BarSession, bar: FakePresenter
+  init(timeout: Duration = .seconds(5)) {
+    var t = BarSession.Timing()
+    t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80)
+    session = BarSession(bridge: bridge, translator: translator, timing: t)
+    bar = FakePresenter(session); session.presenter = bar
+  }
+  func until(_ what: String, _ ok: () -> Bool) async {
+    for _ in 0..<400 { if ok() { return }; try? await Task.sleep(for: .milliseconds(5)) }
+    Issue.record("等不到：\(what)，当前 \(session.phase) 原文「\(session.original)」译文「\(session.translation)」")
+  }
+  func pause(_ ms: Int = 60) async { try? await Task.sleep(for: .milliseconds(ms)) }
+  func openAndType(_ text: String) async {
+    session.hotkeyPressed(); session.textChanged(text, composing: false)
+    await until("译文") { session.isFresh }
+  }
+}
+
+@Suite(.serialized) struct BarSessionTests {
+  @Test func 打字出译文_回车填入_不带全选() async {
+    let r = Rig(); await r.openAndType("你好")
+    #expect(r.session.primaryAction == .fill)
+    r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills.map(\.text) == ["en:你好"]); #expect(r.bridge.fills[0].all == false); #expect(!r.bar.visible)
+  }
+
+  @Test func 正在打拼音时回车不填入() async {
+    let r = Rig(); await r.openAndType("你好")
+    r.session.textChanged("你好", composing: true); r.session.returnPressed(); await r.pause()
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .editing)
+  }
+
+  @Test func 没翻完就回车_等新译文再填() async {
+    let r = Rig(); await r.openAndType("你去")
+    r.translator.delay = .milliseconds(80)
+    r.session.textChanged("你去吗", composing: false); r.session.returnPressed()
+    #expect(r.session.phase == .waitingToFill); #expect(r.session.primaryAction == .waiting)
+    await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills.map(\.text) == ["en:你去吗"])
+  }
+
+  @Test func 等待时继续打字_取消这次填入() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60)
+    r.session.hotkeyPressed(); r.session.textChanged("你", composing: false); r.session.returnPressed()
+    r.session.textChanged("你们", composing: false)
+    #expect(r.session.phase == .editing)
+    await r.until("新译文") { r.session.isFresh }; await r.pause()
+    #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 等待时开始打拼音_也取消() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60)
+    r.session.hotkeyPressed(); r.session.textChanged("你", composing: false); r.session.returnPressed()
+    r.session.textChanged("你", composing: true); await r.pause(150)
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .editing)
+  }
+
+  @Test func 连按回车只填一次() async {
+    let r = Rig(); r.bridge.fillDelay = .milliseconds(50); await r.openAndType("你好")
+    for _ in 0..<5 { r.session.returnPressed() }
+    await r.until("关闭") { r.session.phase == .closed }; await r.pause()
+    #expect(r.bridge.fills.count == 1)
+  }
+
+  @Test func 按两次快捷键带入_整段替换() async {
+    let r = Rig(); r.bridge.bringInResult = .text("明天见\n")
+    r.session.hotkeyPressed(); #expect(r.session.original == ""); r.session.hotkeyPressed()
+    await r.until("带入") { r.session.isFresh }
+    #expect(r.session.original == "明天见"); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills[0].all)
+  }
+
+  @Test func 带入刚填的译文_换回中文() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    r.bridge.bringInResult = .text("en:你好"); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("换回") { r.session.original == "你好" }
+  }
+
+  @Test func 手动改过的译文_不去猜() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    r.bridge.bringInResult = .text("en:你好!"); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("带入") { r.session.original == "en:你好!" }
+  }
+
+  @Test func 带入后esc_取消全选() async {
+    let r = Rig(); r.bridge.bringInResult = .text("明天见")
+    r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("带入") { r.session.isFresh }
+    r.session.escapePressed(); await r.until("取消全选") { r.bridge.collapsed == 1 }
+    #expect(r.session.phase == .closed)
+  }
+
+  @Test func 没取到文字_保持空白并提示() async {
+    let r = Rig(); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("提示") { r.session.notice != nil }
+    #expect(r.session.phase == .editing); #expect(r.session.original.isEmpty); #expect(r.bar.visible)
+  }
+
+  @Test func 有附件_只能复制() async {
+    let r = Rig(); r.bridge.bringInResult = .hasAttachments("看图")
+    r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("译文") { r.session.isFresh }
+    #expect(r.session.phase == .detached); #expect(r.session.notice != nil)
+    r.session.returnPressed(); await r.pause()
+    #expect(r.bridge.fills.isEmpty); #expect(r.bridge.copied == ["en:看图"])
+  }
+
+  @Test func 点了别处_不再自动填() async {
+    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
+    #expect(r.session.phase == .detached); #expect(r.session.primaryAction == .copyByClick)
+    r.session.keyboardGained(); #expect(r.session.primaryAction == .copyByReturn)
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills.isEmpty); #expect(r.bridge.copied == ["en:你好"])
+  }
+
+  @Test func 等待填入时点了别处_不填() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.session.returnPressed()
+    r.bar.userClicksElsewhere(); await r.pause(150)
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .detached)
+  }
+
+  @Test func 空白时点了别处_直接关掉() {
+    let r = Rig(); r.session.hotkeyPressed(); r.bar.userClicksElsewhere()
+    #expect(r.session.phase == .closed); #expect(!r.bar.visible)
+  }
+
+  @Test func 脱离后再按快捷键_改填当前窗口() async {
+    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
+    r.bridge.front = Target(pid: 2, bundleID: "tg", name: "Telegram", windowFrame: nil)
+    r.session.hotkeyPressed(); #expect(r.session.phase == .editing)
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills[0].pid == 2)
+  }
+
+  @Test func 带入的内容脱离后_不能续填() async {
+    let r = Rig(); r.bridge.bringInResult = .text("明天见")
+    r.session.hotkeyPressed(); r.session.hotkeyPressed(); await r.until("带入") { r.session.isFresh }
+    r.bar.userClicksElsewhere(); r.session.hotkeyPressed()
+    #expect(r.session.phase == .detached)
+    r.session.returnPressed(); #expect(r.session.notice?.text.contains("全选") == true); await r.pause()
+    #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 没填进去_浮条回来且译文已复制() async {
+    let r = Rig(); r.bridge.fillResult = .notConsumed; await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("提示") { r.session.notice != nil }
+    #expect(r.bar.visible); #expect(r.session.original == "你好"); #expect(r.bridge.copied == ["en:你好"])
+    #expect(r.session.phase == .editing)
+  }
+
+  @Test func esc后按上箭头找回_换语言也不丢() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.escapePressed()
+    #expect(r.session.phase == .closed)
+    r.session.hotkeyPressed(); #expect(r.session.original.isEmpty); #expect(r.session.canRestoreLast)
+    #expect(r.session.upPressed()); #expect(r.session.original == "你好")
+    r.session.setLanguage(TargetLanguage(code: "ja", name: "日文"))
+    await r.until("日文") { r.session.translation == "ja:你好" }
+  }
+
+  @Test func 填完也能按上箭头找回() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    r.session.hotkeyPressed(); #expect(r.session.upPressed()); #expect(r.session.original == "你好")
+  }
+
+  @Test func 翻译失败_留原文_回车重试() async {
+    let r = Rig(); r.translator.error = .failed
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false)
+    await r.until("失败") { r.session.translationFailed }
+    #expect(r.session.primaryAction == .retry); #expect(r.session.original == "你好")
+    r.translator.error = nil; r.session.returnPressed(); await r.until("恢复") { r.session.isFresh }
+    #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 翻译卡住_超时放开_迟到的结果不会填() async {
+    let r = Rig(timeout: .milliseconds(40)); r.translator.delay = .milliseconds(150)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.session.returnPressed()
+    await r.until("超时") { r.session.translationFailed }
+    #expect(r.session.phase == .editing); await r.pause(250)
+    #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 超时后重试_旧结果不打乱新翻译() async {
+    let r = Rig(timeout: .milliseconds(40)); r.translator.delay = .milliseconds(120)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.session.returnPressed()
+    await r.until("超时") { r.session.translationFailed }
+    r.translator.delay = .milliseconds(5); r.session.returnPressed()
+    await r.until("恢复") { r.session.isFresh && !r.session.translationFailed }
+    await r.pause(200); r.session.textChanged("你好啊", composing: false)
+    await r.until("继续能翻") { r.session.translation == "en:你好啊" }
+  }
+
+  @Test func 上一次浮条的迟到译文_不进新浮条() async {
+    let r = Rig(); r.translator.delay = .milliseconds(80)
+    r.session.hotkeyPressed(); r.session.textChanged("给甲的话", composing: false); await r.pause(20)
+    r.session.escapePressed(); r.session.hotkeyPressed(); await r.pause(150)
+    #expect(r.session.original.isEmpty); #expect(r.session.translation.isEmpty)
+  }
+
+  @Test func 没有汉字_原样填入不调翻译() async {
+    let r = Rig(); await r.openAndType("OK 👍 123")
+    #expect(r.session.translation == "OK 👍 123"); #expect(r.translator.requests.isEmpty)
+  }
+
+  @Test func 连续打字_最后显示的是最新译文() async {
+    let r = Rig(); r.translator.delay = .milliseconds(15); r.session.hotkeyPressed()
+    var s = ""; for c in "明天下午的会能不能改到周四" { s.append(c); r.session.textChanged(s, composing: false); await r.pause(8) }
+    await r.until("最新译文") { r.session.translation == "en:" + s }
+  }
+
+  @Test func 删光文字_译文同时清空_回车无效() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.textChanged("", composing: false)
+    #expect(r.session.translation.isEmpty); r.session.returnPressed(); await r.pause()
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.primaryAction == .close)
+  }
+
+  @Test func 脱离时译文没出来_点复制会等译文() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.bar.userClicksElsewhere()
+    r.session.copyAndClose(); #expect(r.bridge.copied.isEmpty)
+    await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.copied == ["en:你好"]); #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 超时放弃的翻译晚到_不会冒充成功() async {
+    let r = Rig(timeout: .milliseconds(30)); r.translator.delay = .milliseconds(100)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.session.returnPressed()
+    await r.until("超时") { r.session.translationFailed }; await r.pause(200)
+    #expect(r.session.translation.isEmpty); #expect(r.session.primaryAction == .retry)
+  }
+
+  @Test func 语言包装好_自动重译_可以继续填() async {
+    let r = Rig(); r.translator.error = .languagePackMissing
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false)
+    await r.until("提示下载") { r.session.notice?.action == .downloadLanguage }
+    r.bar.userClicksElsewhere(); r.translator.error = nil; r.session.languageReady()
+    await r.until("译文") { r.session.isFresh }
+    #expect(r.session.phase == .editing); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.fills.count == 1)
+  }
+
+  @Test func 带入的内容_语言包装好后仍只能复制() async {
+    let r = Rig(); r.translator.error = .languagePackMissing; r.bridge.bringInResult = .text("明天见")
+    r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("提示下载") { r.session.notice?.action == .downloadLanguage }
+    r.bar.userClicksElsewhere(); r.translator.error = nil; r.session.languageReady()
+    await r.until("译文") { r.session.isFresh }; #expect(r.session.phase == .detached)
+  }
+
+  @Test func 没有权限_译文已复制_键盘留在原软件() async {
+    let r = Rig(); r.bridge.canFill = false; await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("提示") { r.session.notice?.action == .openPermissionSettings }
+    #expect(r.session.hasKeyboard); r.session.returnPressed(); #expect(r.bridge.copied == ["en:你好"])
+    await r.until("让出键盘") { !r.session.hasKeyboard }
+    #expect(r.bar.visible); #expect(r.bridge.fills.isEmpty); #expect(r.session.primaryAction == .copyByClick)
+    await r.until("自动收起") { r.session.phase == .closed }; #expect(!r.bar.visible)
+  }
+
+  @Test func 没填进去_再按回车重试成功() async {
+    let r = Rig(); r.bridge.fillResult = .notConsumed; await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("提示") { r.session.notice != nil }; #expect(r.session.hasKeyboard)
+    r.bridge.fillResult = .filled; r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.fills.count == 2)
+  }
+
+  @Test func 点回浮条后不自动收起() async {
+    let r = Rig(); r.bridge.fillResult = .targetChanged; await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("提示") { r.session.notice != nil }
+    r.session.keyboardGained(); await r.pause(150); #expect(r.session.phase == .detached)
+  }
+
+  @Test func 空白时按esc_正常关闭() {
+    let r = Rig(); r.session.hotkeyPressed(); r.session.escapePressed()
+    #expect(r.session.phase == .closed); #expect(!r.bar.visible)
+  }
+
+  @Test func 有附件_先取消全选再显示浮条() async {
+    let r = Rig(); r.bridge.bringInResult = .hasAttachments("看图"); var shownEarly = false
+    r.bridge.onCollapse = { shownEarly = r.bar.visible }
+    r.session.hotkeyPressed(); r.session.hotkeyPressed(); await r.until("译文") { r.session.isFresh }
+    #expect(r.bridge.collapsed == 1); #expect(!shownEarly); #expect(r.bar.visible)
+  }
+
+  @Test func 找不到目标窗口_改为复制() async {
+    let r = Rig(); r.bridge.front = nil; await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("提示") { r.session.notice != nil }
+    #expect(r.bridge.copied == ["en:你好"]); #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .detached)
+  }
+
+  @Test func 剪贴板被禁止_说明原因() async {
+    let r = Rig(); r.bridge.bringInResult = .clipboardDenied; r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("提示") { r.session.notice?.text.contains("剪贴板") == true }; #expect(r.session.phase == .editing)
+  }
+
+  @Test func 复制后接着打字_不会自动关闭() async {
+    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere(); r.session.keyboardGained()
+    r.session.returnPressed(); r.session.textChanged("你好", composing: true); await r.pause(100)
+    #expect(r.session.phase == .detached); r.session.textChanged("你好啊", composing: false)
+    await r.until("新译文") { r.session.isFresh }; await r.pause(); #expect(r.session.original == "你好啊")
+  }
+
+  @Test func 等着复制时又接着打字_不自动复制关闭() async {
+    let r = Rig(); r.translator.delay = .milliseconds(50)
+    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.bar.userClicksElsewhere()
+    r.session.copyAndClose(); r.session.keyboardGained(); r.session.textChanged("你好啊", composing: false)
+    await r.until("新译文") { r.session.isFresh }; await r.pause(100)
+    #expect(r.bridge.copied.isEmpty); #expect(r.session.phase == .detached)
+  }
+
+  @Test func 有附件时再按快捷键_仍只能复制() async {
+    let r = Rig(); r.bridge.bringInResult = .hasAttachments("看图")
+    r.session.hotkeyPressed(); r.session.hotkeyPressed(); await r.until("译文") { r.session.isFresh }
+    r.session.hotkeyPressed(); #expect(r.session.phase == .detached); r.session.returnPressed(); await r.pause()
+    #expect(r.bridge.fills.isEmpty)
+  }
+
+  @Test func 带入时切走_不抢键盘() async {
+    let r = Rig(); r.bridge.bringInResult = .targetChanged; r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible); #expect(!r.session.hasKeyboard)
+  }
+}

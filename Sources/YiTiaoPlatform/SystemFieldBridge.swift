@@ -1,0 +1,243 @@
+import AppKit
+import ApplicationServices
+import YiTiaoCore
+
+/// 靠模拟 ⌘A / ⌘C / ⌘V 取字、填字。微信不开放它的输入框，只能这样做。
+/// 思路参考 TypeTide（MIT），代码为重写。
+public final class SystemFieldBridge: FieldBridge {
+  package struct Timing {
+    /// 等修饰键松开、键盘焦点回到目标软件的上限。
+    package var readyLimit: Duration = .seconds(1)
+    /// 一切就绪后再稳一小会儿。浮条隐藏后，系统把焦点交还给目标窗口是异步的，没有公开接口能查它何时完成。
+    package var focusSettle: Duration = .milliseconds(80)
+    package var afterSelectAll: Duration = .milliseconds(50)
+    package var copyLimit: Duration = .milliseconds(1200)
+    package var fillLimit: Duration = .seconds(2)
+    /// 译文被取走后至少这么久才恢复剪贴板，避免慢的软件贴进旧内容。
+    package var restoreDelay: Duration = .seconds(1)
+    package var returnTail: Duration = .milliseconds(300)
+    package var poll: Duration = .milliseconds(10)
+    package init() {}
+  }
+
+  private let clipboard: Clipboard
+  private let port: SystemPort
+  private let timing: Timing
+  private let turns = Turns()
+  private var askedPermission = false
+  private let ownPID = ProcessInfo.processInfo.processIdentifier
+
+  public convenience init() { self.init(pasteboard: .general) }
+
+  package init(pasteboard: NSPasteboard, port: SystemPort = .live, timing: Timing = .init(),
+               accessBehavior: (() -> NSPasteboard.AccessBehavior)? = nil) {
+    clipboard = Clipboard(pasteboard, accessBehavior: accessBehavior ?? { pasteboard.accessBehavior })
+    self.port = port
+    self.timing = timing
+  }
+
+  // MARK: 目标窗口
+
+  public func frontmostTarget() -> Target? {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID else { return nil }
+    let pid = app.processIdentifier
+    return Target(pid: pid, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
+                  windowFrame: WindowLocator.frontWindowFrame(of: pid))
+  }
+
+  public var canFill: Bool { port.isTrusted() }
+
+  // MARK: 取字
+
+  public func bringIn(from target: Target) async -> BringInResult {
+    guard port.isTrusted() else { return .needsPermission }
+    // 读不到剪贴板就取不到字。此时不动手，免得白白冲掉用户的剪贴板。
+    guard clipboard.canRead else { return .clipboardDenied }
+    await turns.enter()
+    defer { turns.leave() }
+
+    // 先存剪贴板再查焦点：存的时候系统可能弹窗询问，焦点会变。
+    // 读不到就别往下做：复制会冲掉用户的内容，而且还不回去。
+    guard let original = clipboard.borrow() else { return .clipboardDenied }
+    defer { clipboard.settle() }
+    switch await waitUntilReady(target, limit: timing.readyLimit) {
+    case .changed: return .targetChanged
+    case .timedOut: return .nothing
+    case .ready: break
+    }
+    guard send(.selectAll, to: target) else { return .targetChanged }
+    await pause(timing.afterSelectAll)
+    let before = clipboard.changeCount
+    guard send(.copy, to: target) else { return .targetChanged }
+    // 没取到文字时，用户的草稿还全选着，接着打字或填入会整段盖掉，必须取消全选。
+    var keepSelection = false
+    defer { if !keepSelection { _ = send(.moveRight, to: target) } }
+    guard await clipboard.waitForCopy(after: before, limit: timing.copyLimit, poll: timing.poll) else {
+      return isFront(target) ? .nothing : .targetChanged
+    }
+    let copied = clipboard.readCopied()
+    clipboard.owe(original, restoreAt: .now)
+    guard isFront(target) else { return .targetChanged }
+    switch copied {
+    case .text(let text): keepSelection = true; return .text(text)
+    case .attachments(let text): keepSelection = true; return .hasAttachments(text)
+    case .nothing: return .nothing
+    }
+  }
+
+  public func collapseSelection(in target: Target) async {
+    guard port.isTrusted() else { return }
+    await turns.enter()
+    defer { turns.leave() }
+    switch await waitUntilReady(target, limit: timing.readyLimit) {
+    case .changed: return
+    // 浮条又占着键盘时也试一次：按键只发给目标进程，不会落到浮条里。
+    case .timedOut: guard port.heldModifiers().isEmpty else { return }
+    case .ready: break
+    }
+    _ = send(.moveRight, to: target)
+  }
+
+  // MARK: 填字
+
+  /// 返回 .filled 只说明有程序来取过译文。系统不告诉我们是谁取的：剪贴板管理器、微信输入法的剪贴板功能
+  /// 如果恰好在 ⌘V 之后、目标软件之前来取，会误判为成功。为减少误判：译文在按 ⌘V 的同一刻才放上去，
+  /// 带“勿记录”标记，且不同步到其他设备。剩下的误判靠“↑ 找回上一次”兜底。
+  public func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult {
+    guard port.isTrusted() else { return .needsPermission }
+    // 拦不住回车就不填，否则连按两次回车会把没看过的内容发出去。
+    guard var returns = port.blockReturns(blockLimit) else { return .needsPermission }
+    var tail = Duration.zero
+    defer { returns.release(after: tail) }
+    await turns.enter()
+    defer { turns.leave() }
+
+    var start = ContinuousClock.now
+    let original = clipboard.borrow()
+    if start.duration(to: .now) > .milliseconds(300) {
+      // 存剪贴板时被系统询问卡住过，这段时间不算在 2 秒里。
+      returns.release(after: .zero)
+      guard let again = port.blockReturns(blockLimit) else { clipboard.settle(); return .needsPermission }
+      returns = again
+      start = .now
+    }
+    let deadline = start + timing.fillLimit
+
+    switch await waitUntilReady(target, limit: min(timing.readyLimit, timing.fillLimit)) {
+    case .changed: clipboard.settle(); return .targetChanged
+    case .timedOut: clipboard.settle(); tail = timing.returnTail; return .notConsumed
+    case .ready: break
+    }
+    if replacingAll {
+      guard send(.selectAll, to: target) else { clipboard.settle(); return .targetChanged }
+      await pause(timing.afterSelectAll)
+    }
+    guard isFront(target) else { clipboard.settle(); return .targetChanged }
+
+    // 从放上译文到按下 ⌘V 之间不能有等待，否则别的程序有机会先来取。
+    let offer = clipboard.offer(text)
+    guard send(.paste, to: target) else {
+      clipboard.owe(original, restoreAt: .now)
+      clipboard.settle()
+      return .targetChanged
+    }
+    var left = false
+    while !offer.isTaken {
+      if !left, !isFront(target) {
+        // 用户已经去了别的软件，不能再吞他在那边按的回车。
+        left = true
+        returns.release(after: .zero)
+      }
+      if ContinuousClock.now >= deadline {
+        // 不恢复旧剪贴板：目标软件可能稍后才处理 ⌘V，恢复了就会贴进旧内容。
+        clipboard.forget()
+        // 浮条拿回键盘前有一小段空档，多拦一会儿，免得连按的回车把草稿发出去。
+        if !left { tail = timing.returnTail }
+        return left ? .targetChanged : .notConsumed
+      }
+      await pause(timing.poll)
+    }
+    // 从被取走时算起：有的软件一次粘贴会读好几遍，太早恢复会贴进用户之前复制的内容。
+    clipboard.owe(original, restoreAt: .now + timing.restoreDelay)
+    clipboard.settle()
+    if !left { tail = timing.returnTail }
+    return .filled
+  }
+
+  // MARK: 其他
+
+  public func copy(_ text: String) { clipboard.copy(text) }
+
+  /// 退出前调用：欠用户的剪贴板内容马上归还。
+  public func finish() { clipboard.restoreNow() }
+
+  public func openPermissionSettings() {
+    // 只有主动申请过，译条才会出现在系统设置的列表里。常量在 Swift 6 下不能直接引用，这里写它的值。
+    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    // 第一次系统弹窗里自带“打开系统设置”，不用再开一遍。
+    defer { askedPermission = true }
+    guard askedPermission else { return }
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+    NSWorkspace.shared.open(url)
+  }
+
+  // MARK: 内部
+
+  /// 正常都由 fill 主动放开；这是主线程卡死时的兜底，略长一点，免得刚超时、浮条还没出来就漏掉一次回车。
+  private var blockLimit: Duration { timing.fillLimit + .milliseconds(100) }
+
+  private enum Readiness { case ready, changed, timedOut }
+
+  /// 等到：前台是目标软件、浮条已放开键盘、用户松开了修饰键，并且稳定了一小会儿。
+  private func waitUntilReady(_ target: Target, limit: Duration) async -> Readiness {
+    let deadline = ContinuousClock.now + limit
+    var calmSince: ContinuousClock.Instant?
+    var handedBack = false
+    while true {
+      let front = port.frontmostPID(), now = ContinuousClock.now
+      if let front, front != target.pid, front != ownPID { return .changed }
+      let barHasKeyboard = port.hasOwnKeyWindow()
+      if front == target.pid, !barHasKeyboard, port.heldModifiers().isEmpty {
+        let since = calmSince ?? now
+        calmSince = since
+        if since.duration(to: now) >= timing.focusSettle { return .ready }
+      } else {
+        calmSince = nil
+        if front == ownPID, !barHasKeyboard, !handedBack {
+          // 系统的剪贴板询问会把本程序推到前台，答完要主动让回去。
+          handedBack = true
+          port.activate(target.pid)
+        }
+      }
+      if now >= deadline { return .timedOut }
+      await pause(timing.poll)
+    }
+  }
+
+  private func isFront(_ target: Target) -> Bool { port.frontmostPID() == target.pid }
+
+  private func send(_ stroke: Stroke, to target: Target) -> Bool {
+    isFront(target) && port.press(stroke, target.pid)
+  }
+}
+
+/// 不响应取消的等待。按键已经发出去了就要走完收尾；而且被取消的 Task.sleep 会立刻返回，轮询会变成空转。
+func pause(_ duration: Duration) async {
+  await withCheckedContinuation { done in
+    let (seconds, atto) = duration.components
+    DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { done.resume() }
+  }
+}
+
+/// 取字、填字、取消全选共用一个剪贴板和一个焦点，必须排队。
+private final class Turns {
+  private var busy = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+  func enter() async {
+    if !busy { busy = true; return }
+    await withCheckedContinuation { waiting.append($0) }
+  }
+  func leave() {
+    if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+  }
+}

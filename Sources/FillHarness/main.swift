@@ -1,0 +1,53 @@
+import AppKit
+import YiTiaoPlatform
+
+let usage = """
+  用法：FillHarness [--count N] [--scenario all|empty|replace|double-return|focus-lost|image-clipboard|bring-in]
+        FillHarness --dry-run    只跑不抢焦点、不发按键、不碰通用剪贴板的检查
+  退出码：0 全部通过，1 有失败，2 没法开始，3 被打断
+  """
+
+func quit(_ message: String, code: Int32) -> Never {
+  FileHandle.standardError.write(Data((message + "\n").utf8))
+  exit(code)
+}
+
+var count = 20
+var scenarios = Scenario.allCases
+var rest = CommandLine.arguments.dropFirst()
+var mode = "real"
+var argument = ""
+while let flag = rest.popFirst() {
+  switch flag {
+  case "--count":
+    guard let n = rest.popFirst().flatMap({ Int($0) }), n > 0 else { quit("--count 后面要跟正整数\n" + usage, code: 2) }
+    count = n
+  case "--scenario":
+    let name = rest.popFirst() ?? ""
+    if name == "all" { scenarios = Scenario.allCases; break }
+    guard let one = Scenario(rawValue: name) else { quit("没有这个场景：\(name)\n" + usage, code: 2) }
+    scenarios = [one]
+  case "--dry-run": mode = "dry"
+  // 下面两个由本程序自己拉起子进程时使用。
+  case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"
+  case "--read-pasteboard": mode = "read"; argument = rest.popFirst() ?? ""
+  case "--help", "-h": print(usage); exit(0)
+  default: quit("不认识的参数：\(flag)\n" + usage, code: 2)
+  }
+}
+
+switch mode {
+case "dry":
+  // 不创建 NSApplication，进程就不会出现在程序坞，也不可能抢焦点。
+  Task { exit(await DryRun().run()) }
+  RunLoop.main.run()
+case "read":
+  DryRun.printPasteboard(named: argument)
+case "window":
+  runTargetWindow(title: argument)
+default:
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  Task { exit(await Runner(count: count, scenarios: scenarios).run()) }
+  app.run()
+}
