@@ -302,6 +302,9 @@ final class DryRun {
     equal(t.verdict(key: 45, character: plain("n"), flags: [], isDown: false, isRepeat: false), .pass, "只补一次")
     equal(t.takeTyped(), [34], "不再监听时，还按着的键交出去补抬起")
     equal(t.takeTyped(), [], "只交一次")
+    t.holdAgain(stillDown: [31])
+    equal(t.verdict(key: 31, character: plain("o"), flags: [], isDown: false, isRepeat: false), .hold, "收回来重打时还按着的键，抬起也跟着重打")
+    t.stopHolding()
     equal(down(&t, 0, "a"), .pass, "没接管的键")
     equal(t.verdict(key: 0, character: plain("a"), flags: [], isDown: false, isRepeat: false), .pass, "没补打过的，抬起照常放行")
 

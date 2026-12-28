@@ -58,8 +58,6 @@ nonisolated package struct ReturnKeyFilter: Sendable {
   package mutating func verdict(
     key: Int64, isDown: Bool, isRepeat: Bool, isShortcut: Bool, at now: ContinuousClock.Instant
   ) -> Verdict {
-    // 又按了一次，说明上次的抬起没经过这里。
-    if isDown, !isRepeat { typed.remove(key) }
     if Self.keys.contains(key) {
       if !isRepeat, delivered.remove(key) != nil, !isDown { held.remove(key); return .pass }
       if !isDown, typed.remove(key) != nil { return holdsTyping && now < releaseAt ? .hold : .finish }
@@ -144,7 +142,7 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
       if batch.isEmpty { liftIfGone(); return }
       for event in batch {
         event.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
-        event.post(tap: .cgSessionEventTap)
+        HeldKeys.replay(event)
       }
     }
   }
@@ -186,7 +184,7 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
     if posts {
       for event in copy.events {
         event.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
-        event.post(tap: .cgSessionEventTap)
+        HeldKeys.replay(event)
       }
     }
     return verdict != .pass

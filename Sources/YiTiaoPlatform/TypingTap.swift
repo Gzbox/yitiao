@@ -38,8 +38,6 @@ nonisolated package struct TypingFilter: Sendable {
       return .hold
     }
     guard isDown else { return typed.remove(key) != nil ? .finish : .pass }
-    // 又按了一次，说明上次的抬起没经过这里。
-    if !isRepeat { typed.remove(key) }
     shiftAlone = false
     let before = digits
     digits = ""
@@ -70,7 +68,8 @@ nonisolated package struct TypingFilter: Sendable {
   /// 不再监听了，补打过按下、还没抬起的键交出去处理。
   package mutating func takeTyped() -> Set<Int64> { defer { typed = [] }; return typed }
   package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
-  package mutating func holdAgain() { isHolding = true; isArmed = false }
+  /// stillDown 是要重打、但还没抬起的键：当时放行过，抬起却要跟着重打的走。
+  package mutating func holdAgain(stillDown: Set<Int64> = []) { isHolding = true; isArmed = false; typed.formUnion(stillDown) }
   /// 按着 ⇧ 又按了别的修饰键。
   package mutating func otherModifierChanged() { shiftAlone = false }
   package mutating func filled() { justFilled = true }
@@ -167,7 +166,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
         return batch
       }
       if batch.events.isEmpty { return }
-      for event in batch.events { event.post(tap: .cgSessionEventTap) }
+      for event in batch.events { HeldKeys.replay(event) }
     }
   }
 
@@ -180,7 +179,12 @@ nonisolated package final class TypingTap: @unchecked Sendable {
       s.held = s.recent + s.held
       s.recent = []
       s.isRecording = !goingBack
-      s.filter.holdAgain()
+      var stillDown: Set<Int64> = []
+      for event in s.held {
+        let key = event.getIntegerValueField(.keyboardEventKeycode)
+        if event.type == .keyDown { stillDown.insert(key) } else { stillDown.remove(key) }
+      }
+      s.filter.holdAgain(stillDown: stillDown)
       s.hold += 1
       return s.hold
     }
@@ -245,7 +249,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
       return false
     case .hold, .swallow: return true
     case .finish:
-      copy.events.forEach { $0.post(tap: .cgSessionEventTap) }
+      copy.events.forEach(HeldKeys.replay)
       return true
     case .returned: tell(.returned); return false
     case .search: tell(.search); return false
@@ -278,6 +282,9 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     }
     guard let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
     CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
-    while !state.withLock({ $0.stopped }) { CFRunLoopRunInMode(.defaultMode, 0.25, true) }
+    while !state.withLock({ $0.stopped }) {
+      CFRunLoopRunInMode(.defaultMode, 0.25, true)
+      if !state.withLock({ $0.filter.isHolding }) { HeldKeys.sweep() }
+    }
   }
 }
