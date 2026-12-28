@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private lazy var autoOpener = AutoOpener(session: session)
   private var statusMenu: StatusMenu?
   private lazy var toast = Toast()
+  private let updates = Updates()
   private let settingsWindow = WindowHost()
   private let downloadWindow = WindowHost()
   /// 译条自己的窗口在最前时，靠它找回用户原来的软件。
@@ -37,11 +38,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       session: session, openBar: { [weak self] in self?.openBar() },
       toggleAutoOpen: { [weak self] in self?.toggleAutoOpen() },
       openSettings: { [weak self] in self?.showSettings() },
-      askPermission: { [bridge] in bridge.openPermissionSettings() })
+      askPermission: { [bridge] in bridge.openPermissionSettings() },
+      checkForUpdates: updates.isSupported ? { [updates] in updates.checkNow() } : nil)
+    updates.onChange = { [weak self] in self?.statusMenu?.newVersion = self?.updates.available }
     KeyboardShortcuts.onKeyDown(for: .openBar) { [weak self] in self?.openBar() }
     KeyboardShortcuts.onKeyDown(for: .toggleAutoOpen) { [weak self] in self?.toggleAutoOpen() }
     autoOpener.start()
     Task { await watchPermission() }
+    Task { [updates] in await updates.keepChecking() }
 
     Task { await showSettingsIfNeeded() }
   }
@@ -143,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func showSettings(_ readiness: Readiness) {
     guard !settingsWindow.bringToFront() else { return }
-    let model = SettingsModel(session: session, translator: translator, readiness: readiness) { [bridge] in
+    let model = SettingsModel(session: session, translator: translator, readiness: readiness, updates: updates) { [bridge] in
       bridge.openPermissionSettings()
     }
     settingsWindow.show(title: "译条设置", content: SettingsView(model: model))

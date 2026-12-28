@@ -29,12 +29,13 @@ enum SettingsSnapshot {
     for dark in [false, true] {
       let suffix = dark ? "dark" : "light"
       for (name, readiness) in states {
-        save(SettingsView(model: model(readiness)), "settings-\(name)-\(suffix)", dark: dark, to: directory)
+        save(SettingsView(model: model(readiness), maxHeight: 2000), "settings-\(name)-\(suffix)", dark: dark, to: directory)
       }
       let auto = model(states[3].1)
       auto.autoOpens = true
       auto.session.rules.apps.append(AppRule(id: "com.apple.MobileSMS", sends: true, language: TargetLanguage.all[1]))
-      save(SettingsView(model: auto), "settings-auto-\(suffix)", dark: dark, to: directory)
+      save(SettingsView(model: auto, maxHeight: 2000), "settings-auto-\(suffix)", dark: dark, to: directory)
+      save(SettingsView(model: auto, maxHeight: 500), "settings-short-\(suffix)", dark: dark, to: directory)
       for (name, phase) in [("waiting", DownloadView.Phase.waiting), ("stopped", .stopped), ("ready", .ready)] {
         let view = DownloadView(language: .english, translator: nil, close: {}, phase: phase)
         save(view, "settings-download-\(name)-\(suffix)", dark: dark, to: directory)
@@ -46,7 +47,7 @@ enum SettingsSnapshot {
     let translator = AppleTranslator()
     let session = BarSession(bridge: NoBridge(), translator: translator)
     session.rules.apps = [AppRule(id: "com.tencent.xinWeChat")]
-    return SettingsModel(session: session, translator: translator, readiness: readiness, isLive: false) {}
+    return SettingsModel(session: session, translator: translator, readiness: readiness, updates: Updates(isLive: false), isLive: false) {}
   }
 
   private static func save(_ content: some View, _ name: String, dark: Bool, to directory: URL) {

@@ -10,6 +10,7 @@ extension KeyboardShortcuts.Name {
 enum Preferences {
   private static let languageKey = "targetLanguage", launchedKey = "hasLaunched"
   private static let autoOpenKey = "autoOpen", appRulesKey = "appRules"
+  private static let updatesKey = "checksForUpdates", lastUpdateCheckKey = "lastUpdateCheck"
 
   static var language: TargetLanguage {
     get {
@@ -31,6 +32,16 @@ enum Preferences {
       return (try? JSONDecoder().decode([AppRule].self, from: data)) ?? []
     }
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: appRulesKey) }
+  }
+
+  static var checksForUpdates: Bool {
+    get { UserDefaults.standard.object(forKey: updatesKey) as? Bool ?? true }
+    set { UserDefaults.standard.set(newValue, forKey: updatesKey) }
+  }
+
+  static var lastUpdateCheck: Date? {
+    get { UserDefaults.standard.object(forKey: lastUpdateCheckKey) as? Date }
+    set { UserDefaults.standard.set(newValue, forKey: lastUpdateCheckKey) }
   }
 
   static var hasLaunched: Bool {

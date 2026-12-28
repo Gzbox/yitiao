@@ -78,6 +78,7 @@ final class Runner {
   private func waitForTargetWindow() async -> Bool {
     _ = try? await target.ask(.init(name: .activate))
     for round in 0..<300 {
+      if isUnattended, round == 5 { makeFrontmost(target.pid) }
       if frontPID() == target.pid, (try? await target.ask(.init(name: .state)))?.isKey == true { return true }
       if round == 20 { print("请点一下“填入测试窗口”，让它到最前面。") }
       await sleep(100)

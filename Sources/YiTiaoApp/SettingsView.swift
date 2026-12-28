@@ -24,6 +24,7 @@ struct AppInfo: Identifiable {
 @Observable
 final class SettingsModel {
   let session: BarSession
+  let updates: Updates
   private(set) var readiness: Readiness
   /// 点过按钮才显示进一步的提示，平时不占地方。
   private(set) var clipboardWasEmpty = false
@@ -36,11 +37,11 @@ final class SettingsModel {
   @ObservationIgnored private let isLive: Bool
 
   init(
-    session: BarSession, translator: AppleTranslator, readiness: Readiness, isLive: Bool = true,
+    session: BarSession, translator: AppleTranslator, readiness: Readiness, updates: Updates, isLive: Bool = true,
     openPermissionSettings: @escaping () -> Void
   ) {
     self.session = session; self.translator = translator; self.readiness = readiness
-    self.isLive = isLive; self.openPermissionSettings = openPermissionSettings
+    self.updates = updates; self.isLive = isLive; self.openPermissionSettings = openPermissionSettings
   }
 
   var language: TargetLanguage { readiness.language }
@@ -113,11 +114,22 @@ final class SettingsModel {
 struct SettingsView: View {
   @Bindable var model: SettingsModel
   @Bindable private var rules: AppRules
+  @Bindable private var updates: Updates
   @State private var shortcut = KeyboardShortcuts.getShortcut(for: .openBar)
 
-  init(model: SettingsModel) { self.model = model; rules = model.session.rules }
+  /// 屏幕放得下就全部展开，放不下才滚动。
+  private let maxHeight: CGFloat
+
+  init(model: SettingsModel, maxHeight: CGFloat = (NSScreen.main?.visibleFrame.height ?? 800) - 40) {
+    self.maxHeight = maxHeight; self.model = model; rules = model.session.rules; updates = model.updates
+  }
 
   var body: some View {
+    AtMost(height: maxHeight) { form }
+      .task(id: model.session.rules.languages) { await model.keepRefreshing() }
+  }
+
+  private var form: some View {
     Form {
       Section { usage }
       appsSection
@@ -140,23 +152,38 @@ struct SettingsView: View {
           Text("没设置成功。把译条放进“应用程序”文件夹，重新打开后再试。").font(.callout).foregroundStyle(.orange)
         }
       }
+      if updates.isSupported {
+        Section {
+          Toggle(isOn: $updates.isAutomatic) {
+            Text("自动检查更新")
+            Text("每天去 GitHub 看一次有没有新版。译条只为这件事联网。")
+          }
+          LabeledContent(updates.available.map { "有新版 \($0)，现在是 \(Updates.version)" } ?? "当前版本 \(Updates.version)") {
+            Button(updates.available == nil ? "检查更新" : "更新…") { updates.checkNow() }
+          }
+        }
+      }
       Section {
-        accessibilityRow
-        clipboardRow
-        languagePackRow
+        if model.readiness.missingCount == 0 {
+          ReadinessRow(
+            title: "都准备好了", isReady: true,
+            detail: "已经允许填入和使用剪贴板，\(model.language.name)语言包也下载好了，断网也能翻译。", button: nil, action: {})
+        } else {
+          accessibilityRow
+          clipboardRow
+          languagePackRow
+        }
       } header: {
-        Text(model.readiness.missingCount == 0 ? "都准备好了" : "准备情况（还差 \(model.readiness.missingCount) 项）")
+        if model.readiness.missingCount > 0 { Text("准备情况（还差 \(model.readiness.missingCount) 项）") }
       } footer: {
-        Text("翻译在本机完成。译条不联网，也不会把你写的内容存到硬盘。")
+        Text("翻译在本机完成。你写的内容不会发到网上，也不会存到硬盘。")
           .font(.callout).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
     .formStyle(.grouped)
-    .scrollDisabled(true)
-    .fixedSize(horizontal: false, vertical: true)
+    .scrollBounceBehavior(.basedOnSize)
     .frame(width: 520)
-    .task(id: model.session.rules.languages) { await model.keepRefreshing() }
   }
 
   /// 每个软件一行，各设各的；最后一行管没列出来的。
@@ -298,6 +325,20 @@ struct SettingsView: View {
     LabeledContent { Button(button, action: action) } label: {
       Text(text).font(.callout).foregroundStyle(.orange)
     }
+  }
+}
+
+/// 按内容的高度来，但不超过上限。
+private struct AtMost: Layout {
+  let height: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let ideal = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+    return CGSize(width: ideal.width, height: min(ideal.height, height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews[0].place(at: bounds.origin, proposal: .init(bounds.size))
   }
 }
 

@@ -6,10 +6,11 @@ cd "$(dirname "$0")/.."
 scratch="${YITIAO_SCRATCH:-.build-app}"
 dist="${YITIAO_DIST:-dist}"
 app="$dist/译条.app"
-build=(swift build -c release --scratch-path "$scratch" --product YiTiaoApp)
+build=(swift build -c release --scratch-path "$scratch")
 
 echo "==> 编译"
-"${build[@]}"
+"${build[@]}" --product YiTiaoApp
+"${build[@]}" --product YiTiaoUpdater
 products="$("${build[@]}" --show-bin-path)"
 
 echo "==> 组装"
@@ -26,8 +27,24 @@ cp Resources/Info.plist "$contents/Info.plist"
 cp Resources/AppIcon.icns "$contents/Resources/AppIcon.icns"
 # 依赖库的界面文字在这里面，缺了它打开设置窗口就会崩溃。
 cp -R "$products/KeyboardShortcuts_KeyboardShortcuts.bundle" "$contents/Resources/"
-{ echo "译条"; echo; cat LICENSE; printf '\n\nKeyboardShortcuts\n\n'; cat "$scratch/checkouts/KeyboardShortcuts/license"; } > "$contents/Resources/Licenses.txt"
+{ echo "译条"; echo; cat LICENSE; printf '\n\nKeyboardShortcuts\n\n'; cat "$scratch/checkouts/KeyboardShortcuts/license"; printf '\n\nSparkle\n\n'; cat "$scratch/checkouts/Sparkle/LICENSE"; } > "$contents/Resources/Licenses.txt"
 plutil -lint -s "$contents/Info.plist"
+
+# 更新助手是单独的小程序，Sparkle 只装在它里面，原因见 Sources/YiTiaoUpdater/main.swift。
+updater="$contents/Helpers/译条更新.app"
+mkdir -p "$updater/Contents/MacOS" "$updater/Contents/Frameworks" "$updater/Contents/Resources"
+cp "$products/YiTiaoUpdater" "$updater/Contents/MacOS/"
+strip -S "$updater/Contents/MacOS/YiTiaoUpdater"
+cp Resources/Updater-Info.plist "$updater/Contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  plutil -insert "$key" -string "$(plutil -extract "$key" raw Resources/Info.plist)" "$updater/Contents/Info.plist"
+done
+cp Resources/AppIcon.icns "$updater/Contents/Resources/"
+sparkle="$updater/Contents/Frameworks/Sparkle.framework"
+ditto "$products/Sparkle.framework" "$sparkle"
+# 只有沙盒里的程序才用得上这两个服务，官方文档说可以去掉。
+rm -rf "$sparkle/XPCServices" "$sparkle/Versions/B/XPCServices"
+plutil -lint -s "$updater/Contents/Info.plist"
 
 echo "==> 签名"
 identity="$(security find-identity -v -p codesigning | sed -n 's/.*) \([0-9A-F]\{40\}\) "Apple Development.*/\1/p' | head -n 1)"
@@ -44,8 +61,15 @@ else
   fi
 fi
 # 有辅助功能权限的程序容易被借道，hardened runtime 可以挡住往里注入代码。
-codesign --force --options runtime --timestamp=none --sign "$identity" "$stage/译条.app"
-codesign --verify --strict --verbose=2 "$stage/译条.app"
+sign=(codesign --force --options runtime --timestamp=none --sign "$identity")
+# 从里往外签，顺序照 Sparkle 官方文档。
+"${sign[@]}" "$sparkle/Versions/B/Autoupdate"
+"${sign[@]}" "$sparkle/Versions/B/Updater.app"
+"${sign[@]}" "$sparkle"
+# 只有更新助手放宽库校验：自建证书没有团队编号，不放宽就加载不了 Sparkle。它没有任何系统权限。
+"${sign[@]}" --entitlements Resources/Updater.entitlements "$updater"
+"${sign[@]}" "$stage/译条.app"
+codesign --verify --deep --strict --verbose=2 "$stage/译条.app"
 
 rm -rf "$app"
 mv "$stage/译条.app" "$app"

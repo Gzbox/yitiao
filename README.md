@@ -8,7 +8,7 @@ Mac 上的边写边译浮条。用你自己的中文输入法打字，上面实�
 </picture>
 
 - **不换输入法**：浮条是普通输入框，微信输入法、搜狗、系统拼音都照常用。
-- **本机翻译**：用 macOS 自带的翻译，免费，断网也能用。译条不联网，也不把你写的内容存到硬盘。
+- **本机翻译**：用 macOS 自带的翻译，免费，断网也能用。你写的内容不会发到网上，也不会存到硬盘。
 - **一打字就出来**：在你选的软件里可以自动打开，不用按快捷键。
 - **按软件设置**：每个软件单独设自动打开、回车是填入还是直接发送、译成哪种语言。
 - **不替你做主**：默认都要你自己按，回车只填入，不发送。
@@ -60,7 +60,15 @@ https://github.com/user-attachments/assets/1afb9190-0dcb-4a15-a099-3e6daab858d6
 2. 第一次打开会被系统拦下，因为译条没有用苹果的付费开发者证书签名。信任它的话，到“系统设置 › 隐私与安全性”，往下滚到“安全性”，点“仍要打开”，再输入开机密码。步骤见[苹果的说明](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)。
 3. 译条不在程序坞里，在菜单栏，是一个“译”字图标。
 
-也可以自己编译，需要 Xcode 26.4 或更新：
+### 更新
+
+有新版时，“译”图标右上角会多一个点，点开菜单选“更新到…”，看完说明再决定装不装。更新后不用重新授权。
+
+译条只为检查更新联网：每天去 GitHub 看一次，不带任何你写的内容，在设置里可以关掉。更新包都有签名，核对不上就不装。0.1.0 还没有这个功能，要手动下载一次新版。
+
+### 自己编译
+
+需要 Xcode 26.4 或更新：
 
 ```sh
 git clone https://github.com/Gzbox/yitiao.git
@@ -69,7 +77,9 @@ cd yitiao
 open dist/译条.app
 ```
 
-打开后，设置窗口会带你准备好三项。没准备好填入时，菜单栏的“译”图标右上角会有一个点：
+### 第一次打开
+
+设置窗口会带你准备好三项。没准备好填入时，菜单栏的“译”图标右上角会有一个点：
 
 1. **填入译文**：在“系统设置 › 隐私与安全性”里允许译条（macOS 27 叫“设备控制和数据访问”，之前叫“辅助功能”）。填入靠模拟 `⌘V`，系统要求有这项权限。
 2. **使用剪贴板**：填入时借用一下剪贴板，用完还原。
@@ -85,6 +95,7 @@ open dist/译条.app
 | `Sources/YiTiaoPlatform` | 模拟按键、剪贴板、按键监听 |
 | `Sources/YiTiaoUI` | 浮条窗口 |
 | `Sources/YiTiaoApp` | 菜单栏、设置、系统翻译 |
+| `Sources/YiTiaoUpdater` | 更新助手，单独的小程序，只有它联网 |
 | `Sources/FillHarness` | 填入的演练和真实按键测试 |
 
 ```sh
@@ -92,6 +103,7 @@ swift test                              # 规则和界面
 swift run FillHarness --dry-run         # 用假的目标软件演练，不碰键盘和剪贴板
 swift run FillHarness --count 20        # 在自己的测试窗口里发真按键，期间别动电脑
 swift run FillHarness --auto-open       # 同上，测“一打字就打开”，经过当前输入法
+./scripts/make-release.sh <说明.md>      # 打安装包和签过名的更新清单
 swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
 ./scripts/make-demo.sh                  # 重新生成演示视频，需要 ffmpeg
 ```
@@ -99,6 +111,7 @@ swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
 ## 致谢
 
 - [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts)（MIT）：全局快捷键
+- [Sparkle](https://github.com/sparkle-project/Sparkle)（MIT）：检查和安装更新
 - [TypeTide](https://github.com/everettjf/typetide)（MIT）：用模拟按键取字、填字的思路
 
 ## 许可

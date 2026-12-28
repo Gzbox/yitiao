@@ -6,29 +6,36 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
-  private var permission: NSMenuItem?, app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
+  private var permission: NSMenuItem?, update: NSMenuItem?, app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
   private let toggleAutoOpen: () -> Void
   private let openSettings: () -> Void
   private let askPermission: () -> Void
+  private let checkForUpdates: (() -> Void)?
 
   /// 没权限时打字毫无反应，用户会以为软件坏了。图标上点个点，菜单第一行直接说怎么办。
-  var needsPermission = false {
-    didSet {
-      item.button?.image = needsPermission ? Self.alertIcon : Self.icon
-      item.button?.toolTip = needsPermission ? "译条还不能用：要先在系统设置里允许" : "译条"
-      item.button?.setAccessibilityLabel(needsPermission ? "译条，还不能用，要先允许" : "译条")
-      permission?.isHidden = !needsPermission
-    }
+  var needsPermission = false { didSet { showWhatNeedsAttention() } }
+  /// 有新版也用同一个点，不弹窗打断打字。
+  var newVersion: String? { didSet { showWhatNeedsAttention() } }
+
+  private func showWhatNeedsAttention() {
+    let message = needsPermission ? "译条还不能用：要先在系统设置里允许" : newVersion.map { "译条有新版 \($0)" }
+    item.button?.image = message == nil ? Self.icon : Self.alertIcon
+    item.button?.toolTip = message ?? "译条"
+    item.button?.setAccessibilityLabel(message ?? "译条")
+    permission?.isHidden = !needsPermission
+    update?.title = newVersion.map { "更新到 \($0)…" } ?? "检查更新…"
   }
 
   init(
     session: BarSession, openBar: @escaping () -> Void, toggleAutoOpen: @escaping () -> Void,
-    openSettings: @escaping () -> Void, askPermission: @escaping () -> Void
+    openSettings: @escaping () -> Void, askPermission: @escaping () -> Void,
+    checkForUpdates: (() -> Void)?
   ) {
     self.session = session; self.openBar = openBar; self.toggleAutoOpen = toggleAutoOpen
     self.openSettings = openSettings; self.askPermission = askPermission
+    self.checkForUpdates = checkForUpdates
     super.init()
     item.button?.image = Self.icon
     item.button?.setAccessibilityLabel("译条")
@@ -86,6 +93,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
     add("设置…", #selector(settingsChosen), to: menu, key: ",")
     menu.addItem(.separator())
+    if checkForUpdates != nil { update = add("检查更新…", #selector(updateChosen), to: menu) }
     menu.addItem(withTitle: "退出译条", action: #selector(NSApplication.terminate), keyEquivalent: "q")
     return menu
   }
@@ -117,6 +125,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
   @objc private func openBarChosen() { DispatchQueue.main.async { self.openBar() } }
   @objc private func autoOpenChosen() { toggleAutoOpen() }
   @objc private func permissionChosen() { askPermission() }
+  @objc private func updateChosen() { checkForUpdates?() }
   @objc private func sendsChosen() {
     session.rules.update(session.autoOpen.currentApp) { $0.sends.toggle() }
   }
