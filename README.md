@@ -105,7 +105,7 @@ swift test                              # 规则和界面
 swift run FillHarness --dry-run         # 用假的目标软件演练，不碰键盘和剪贴板
 swift run FillHarness --count 20        # 在自己的测试窗口里发真按键，期间别动电脑
 swift run FillHarness --auto-open       # 同上，测“一打字就打开”，经过当前输入法
-swift run FillHarness --auto-open --send  # 只测直接发送，以及发完马上接着打
+swift run FillHarness --auto-open --send  # 只测直接发送，以及发完马上接着打；--short 只测短词，--mixed 只测夹英文
 ./scripts/make-release.sh <说明.md>      # 打安装包和签过名的更新清单
 swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
 ./scripts/make-demo.sh                  # 重新生成演示视频，需要 ffmpeg

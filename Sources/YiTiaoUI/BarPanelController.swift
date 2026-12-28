@@ -63,16 +63,16 @@ public final class BarPanelController: BarPresenter {
 
   public func hide() {
     guard panel.isVisible, !isHiding else { return }
-    comeBack()
     isHiding = true
     panel.orderOut(nil)
     isHiding = false
+    comeBack()
     view.input.backToChinese()
     // session 总是先改 phase 再调 hide，所以这里上报不会被当成“点了别处”。
     session.keyboardLost()
   }
 
-  public func stepAside() {
+  public func stepAside(coveringInput: Bool) {
     guard panel.isVisible, !isHiding, !isAside else { return }
     isAside = true
     isHiding = true
@@ -80,13 +80,16 @@ public final class BarPanelController: BarPresenter {
     panel.orderOut(nil)
     panel.takesKeyboard = false
     panel.ignoresMouseEvents = true
+    if coveringInput { panel.stretch(to: BarPlacement.covering(panel.frame, caret: target?.caret)) }
     panel.orderFrontRegardless()
     isHiding = false
     session.keyboardLost()
   }
 
   private func comeBack() {
+    guard isAside else { return }
     isAside = false
+    panel.unstretch()
     panel.takesKeyboard = true
     panel.ignoresMouseEvents = false
   }
@@ -212,6 +215,31 @@ final class BarPanel: NSPanel {
     background.addSubview(content)
     contentView = background
     initialFirstResponder = content.input
+  }
+
+  /// 伸出去之前的位置。
+  private var unstretched: CGRect?
+
+  /// 底板伸到 frame 那么大，里面的内容留在屏幕上原来的位置。
+  func stretch(to frame: CGRect) {
+    guard frame != self.frame, let content = contentView?.subviews.first as? BarView else { return }
+    unstretched = self.frame
+    content.autoresizingMask = frame.maxY > self.frame.maxY ? [.width, .maxYMargin] : [.width, .minYMargin]
+    let up = frame.maxY - self.frame.maxY, down = self.frame.minY - frame.minY
+    setFrame(frame, display: false)
+    content.stretchOutline(up: up, down: down)
+    display()
+    invalidateShadow()
+  }
+
+  func unstretch() {
+    guard let back = unstretched, let content = contentView?.subviews.first as? BarView else { return }
+    unstretched = nil
+    setFrame(back, display: true)
+    content.frame = contentView?.bounds ?? content.frame
+    content.autoresizingMask = [.width, .height]
+    content.stretchOutline()
+    invalidateShadow()
   }
 
   /// 只留画面时为 false，保证放回屏幕上不会又拿走键盘。

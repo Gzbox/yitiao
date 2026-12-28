@@ -51,7 +51,8 @@ final class FakePresenter: BarPresenter {
   func show(near target: Target?, takingKeyboard: Bool) { visible = true; if takingKeyboard { session.keyboardGained() } }
   func hide() { visible = false; session.keyboardLost() }
   /// 键盘还了，画面还在。
-  func stepAside() { session.keyboardLost() }
+  func stepAside(coveringInput: Bool) { covered = coveringInput; session.keyboardLost() }
+  var covered: Bool?
   func userClicksElsewhere() { session.keyboardLost() }
 }
 
@@ -80,6 +81,7 @@ struct Rig {
   @Test func 填入期间浮条留着_填好才收起() async {
     let r = Rig(); await r.openAndType("你好"); r.bridge.fillDelay = .milliseconds(120)
     r.session.returnPressed(); await r.pause(50); #expect(r.session.phase == .filling); #expect(r.bar.visible); #expect(!r.session.hasKeyboard)
+    #expect(r.bar.covered == false)
     await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible)
   }
 
@@ -87,7 +89,7 @@ struct Rig {
     let r = Rig(); r.session.rules.update("wx") { $0.sends = true }; r.bridge.fillResult = .sent
     r.bridge.fillDelay = .milliseconds(100); r.bridge.checkDelay = .milliseconds(400)
     await r.openAndType("你好"); #expect(r.session.returnSends)
-    r.session.returnPressed(); await r.pause(50); #expect(r.bar.visible)
+    r.session.returnPressed(); await r.pause(50); #expect(r.bar.visible); #expect(r.bar.covered == true)
     await r.until("浮条收起") { !r.bar.visible }; #expect(r.session.phase == .filling)
     await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible)
   }

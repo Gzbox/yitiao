@@ -75,6 +75,12 @@ final class BarView: NSView {
 
   required init?(coder: NSCoder) { nil }
 
+  /// 外沿的细线往上、往下多画一截，底板伸出去时看着还是一整块。
+  func stretchOutline(up: CGFloat = 0, down: CGFloat = 0) {
+    lines.frame = CGRect(x: 0, y: -up, width: bounds.width, height: bounds.height + up + down)
+    lines.dividerY = above + up
+  }
+
   override var isFlipped: Bool { true }
 
   private func setUpTexts() {

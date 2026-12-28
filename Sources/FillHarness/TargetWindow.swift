@@ -23,8 +23,12 @@ struct WindowState: Codable {
   var textAtReturn: String?
   /// 按回车的时刻，从开机算起的秒数，两个进程通用。
   var returnedAt: Double?
+  /// 按回车时那行字在屏幕上的位置，原点在左下角。
+  var lineAtReturn: CGRect?
   var strayUps = 0
   var isKey = false
+  /// 正在打拼音，还没选字。
+  var isComposing = false
   var frame = CGRect.zero
 }
 
@@ -41,7 +45,7 @@ func runTargetWindow(title: String) -> Never {
 private final class TargetWindow {
   private let window: NSWindow
   private let view: NSTextView
-  private var returns = 0, strayUps = 0, textAtReturn: String?, returnedAt: Double?, isChat = false
+  private var returns = 0, strayUps = 0, textAtReturn: String?, returnedAt: Double?, lineAtReturn: CGRect?, isChat = false
   private var down: Set<UInt16> = []
 
   init(title: String) {
@@ -74,6 +78,7 @@ private final class TargetWindow {
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [self] event in
       guard [36, 76].contains(event.keyCode) else { return event }
       if event.type == .keyDown {
+        lineAtReturn = view.firstRect(forCharacterRange: NSRange(location: 0, length: view.string.utf16.count), actualRange: nil)
         returns += 1; textAtReturn = view.string; returnedAt = ProcessInfo.processInfo.systemUptime; down.insert(event.keyCode)
         if isChat { view.string = "" }
       }
@@ -117,7 +122,7 @@ private final class TargetWindow {
     }
     let range = view.selectedRange()
     let state = WindowState(text: view.string, selectionStart: range.location, selectionLength: range.length,
-                            returns: returns, textAtReturn: textAtReturn, returnedAt: returnedAt, strayUps: strayUps, isKey: window.isKeyWindow, frame: window.frame)
+                            returns: returns, textAtReturn: textAtReturn, returnedAt: returnedAt, lineAtReturn: lineAtReturn, strayUps: strayUps, isKey: window.isKeyWindow, isComposing: view.hasMarkedText(), frame: window.frame)
     let reply = (try? JSONEncoder().encode(state)) ?? Data()
     FileHandle.standardOutput.write(reply + Data("\n".utf8))
   }

@@ -32,6 +32,8 @@ final class Runner {
 
   init(count: Int, scenarios: [Scenario]) { self.count = count; self.scenarios = scenarios }
 
+  private lazy var watch = KeyWatch()
+
   func run() async -> Int32 {
     guard AXIsProcessTrusted() else {
       print("""
@@ -45,6 +47,7 @@ final class Runner {
       if scenarios.contains(.focusLost) { decoy = try Helper(title: "旁边的窗口") }
     } catch { print("测试窗口没启动：\(error)"); return 2 }
     defer { target.stop(); decoy?.stop() }
+    _ = watch
 
     print("接下来会模拟按键并临时占用剪贴板。运行期间请不要操作电脑；要中止就切到别的软件，或按 Ctrl-C。")
     guard await waitForTargetWindow() else { print("30 秒内没等到测试窗口到最前面，没有发送任何按键。"); return 2 }
@@ -425,7 +428,9 @@ final class Runner {
     let failures = locating + results.flatMap { scenario, tally in tally.failures.map { "\(scenario.rawValue) \($0)" } }
     if !failures.isEmpty { print("\n失败明细：\n" + failures.joined(separator: "\n")) }
     if let interruption { print("没有跑完，被打断：\(interruption)"); return 3 }
-    return failures.isEmpty ? 0 : 1
+    let stolen = watch.stop()
+    if let stolen { print(stolen) }
+    return failures.isEmpty ? 0 : stolen == nil ? 1 : 4
   }
 }
 

@@ -33,6 +33,16 @@ enum BarPlacement {
     return CGPoint(x: x.rounded(), y: y.rounded())
   }
 
+  /// 朝光标那行伸出去，把整行盖住。浮条被拖远了就不伸，免得盖住一大片不相干的内容。
+  static func covering(_ bar: CGRect, caret: CGRect?) -> CGRect {
+    guard let caret, caret.height > 0, caret.minX >= bar.minX - margin, caret.minX <= bar.maxX else { return bar }
+    let line = caret.insetBy(dx: 0, dy: -4)
+    let distance = max(line.minY - bar.maxY, bar.minY - line.maxY)
+    guard distance <= gap * 2 else { return bar }
+    let bottom = min(bar.minY, line.minY), top = max(bar.maxY, line.maxY)
+    return CGRect(x: bar.minX, y: bottom, width: bar.width, height: top - bottom)
+  }
+
   static func frame(_ anchor: CGPoint, above: CGFloat, below: CGFloat, width: CGFloat) -> CGRect {
     CGRect(x: anchor.x, y: anchor.y - below, width: width, height: above + below)
   }

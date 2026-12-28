@@ -86,13 +86,13 @@ public protocol BarPresenter: AnyObject {
   /// 隐藏并把键盘还给原来的软件。
   func hide()
   /// 把键盘还给原来的软件，但画面留在原处不变，直到 hide 或再次 show。
-  /// 填入要等焦点、贴字，直接发送还要全选核对一遍，这些过程不该让用户看见。
-  func stepAside()
+  /// coveringInput 为 true 时，把光标所在那行也盖住：直接发送要贴字、全选核对，不该让用户看见输入框一闪一闪。
+  func stepAside(coveringInput: Bool)
 }
 
 extension BarPresenter {
   public func show(near target: Target?) { show(near: target, takingKeyboard: true) }
-  public func stepAside() { hide() }
+  public func stepAside(coveringInput: Bool) { hide() }
 }
 
 public struct TargetLanguage: Codable, Equatable, Hashable, Identifiable, Sendable {

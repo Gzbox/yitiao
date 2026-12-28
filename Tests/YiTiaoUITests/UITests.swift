@@ -436,4 +436,27 @@ extension OriginalTextView {
     s.forgetDraft(); s.hotkeyPressed()
     #expect(s.canRestoreLast == (path != "空白esc"))
   }
+
+  @Test func 直接发送时底板伸到光标那行() {
+    let below = CGRect(x: 284, y: 507, width: 560, height: 87), caret = CGRect(x: 300, y: 600, width: 0, height: 20)
+    #expect(BarPlacement.covering(below, caret: caret) == CGRect(x: 284, y: 507, width: 560, height: 117))
+    let above = CGRect(x: 284, y: 626, width: 560, height: 87)
+    #expect(BarPlacement.covering(above, caret: caret) == CGRect(x: 284, y: 596, width: 560, height: 117))
+    #expect(BarPlacement.covering(below, caret: nil) == below)
+    #expect(BarPlacement.covering(below.offsetBy(dx: 0, dy: -60), caret: caret) == below.offsetBy(dx: 0, dy: -60), "拖远了就不伸")
+    #expect(BarPlacement.covering(below.offsetBy(dx: 200, dy: 0), caret: caret) == below.offsetBy(dx: 200, dy: 0), "拖到旁边也不伸")
+  }
+
+  @Test(arguments: [true, false]) func 底板伸出去时内容不动_收回后复原(upward: Bool) {
+    let session = BarSession(bridge: FakeBridge(), translator: FakeTranslator()), panel = BarPanel(content: BarView(session: session))
+    let start = CGRect(x: 100, y: 300, width: 560, height: 87), content = panel.contentView!.subviews[0]
+    panel.setFrame(start, display: false)
+    func onScreen() -> CGRect { panel.convertToScreen(content.convert(content.bounds, to: nil)) }
+    #expect(onScreen() == start)
+    panel.stretch(to: CGRect(x: 100, y: upward ? 300 : 270, width: 560, height: 117))
+    #expect(panel.frame.height == 117); #expect(onScreen() == start)
+    panel.unstretch(); #expect(panel.frame == start); #expect(onScreen() == start)
+    // 收回后照常随窗口变大。
+    panel.setFrame(CGRect(x: 100, y: 200, width: 560, height: 187), display: false); #expect(onScreen() == panel.frame)
+  }
 }

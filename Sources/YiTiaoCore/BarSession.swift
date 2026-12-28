@@ -452,7 +452,7 @@ public final class BarSession {
       return
     }
     let sending = returnSends && !untranslated
-    presenter?.stepAside()
+    presenter?.stepAside(coveringInput: sending)
     let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     erasing = 0
     guard turn == generation else { return }
