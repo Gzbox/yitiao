@@ -7,7 +7,7 @@ import YiTiaoUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private let bridge = SystemFieldBridge()
   private let translator = AppleTranslator()
-  private lazy var session = BarSession(bridge: bridge, translator: translator, language: Preferences.language)
+  private lazy var session = BarSession(bridge: bridge, translator: translator)
   /// session 只弱引用它，要在这里留住。
   private lazy var panel = BarPanelController(session: session)
   private lazy var autoOpener = AutoOpener(session: session)
@@ -26,10 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     watchFrontmostApp()
 
     session.presenter = panel
-    session.sendsByReturn = Preferences.sendsByReturn
-    session.autoOpen.apps = Preferences.autoOpenApps
+    let rules = session.rules
+    rules.defaultLanguage = Preferences.language
+    rules.apps = Preferences.appRules
+    rules.onChange = { Preferences.language = rules.defaultLanguage; Preferences.appRules = rules.apps }
     session.autoOpen.isOn = Preferences.autoOpen
-    session.onLanguageChange = { Preferences.language = $0 }
     translator.onOfferDownload = { [weak self] in self?.showDownload(for: $0) }
     statusMenu = StatusMenu(
       session: session, openBar: { [weak self] in self?.openBar() },
@@ -102,13 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func showSettingsIfNeeded() async {
     let isFirstLaunch = !Preferences.hasLaunched
     Preferences.hasLaunched = true
-    let readiness = await Readiness.current(language: session.language, translator: translator)
+    let readiness = await Readiness.current(languages: session.rules.languages, translator: translator)
     if isFirstLaunch || !readiness.hasEssentials { showSettings(readiness) }
   }
 
   private func showSettings() {
     guard !settingsWindow.bringToFront() else { return }
-    Task { showSettings(await Readiness.current(language: session.language, translator: translator)) }
+    Task { showSettings(await Readiness.current(languages: session.rules.languages, translator: translator)) }
   }
 
   private func showSettings(_ readiness: Readiness) {

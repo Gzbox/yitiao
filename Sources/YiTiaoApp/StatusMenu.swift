@@ -6,7 +6,7 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
-  private var autoOpen: NSMenuItem?, sends: NSMenuItem?, resume: NSMenuItem?
+  private var app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?, resume: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
   private let openSettings: () -> Void
@@ -54,7 +54,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     open.setShortcut(for: .openBar)
     resume = add("恢复自动打开", #selector(resumeChosen), to: menu)
     menu.addItem(.separator())
-    autoOpen = add("开始打字时自动打开", #selector(autoOpenChosen), to: menu)
+    // 只管眼前这个软件，不用进设置就能改。
+    app = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+    autoOpen = add("打字时自动打开", #selector(autoOpenChosen), to: menu)
     sends = add("按回车直接发送", #selector(sendsChosen), to: menu)
     menu.addItem(languages)
     languages.submenu = NSMenu()
@@ -78,11 +80,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     // 菜单开着时快捷键交给菜单项处理，否则可能触发两次，变成“带入”。
     KeyboardShortcuts.disable(.openBar)
     resume?.isHidden = !session.autoOpen.isPausedHere
-    autoOpen?.state = session.autoOpen.isOn ? .on : .off
-    sends?.state = session.sendsByReturn ? .on : .off
-    languages.title = "译成\(session.language.name)"
+    let id = session.autoOpen.currentApp, rule = session.rules.rule(for: id), wanted = session.rules.language(for: id)
+    app?.title = id.map { "在“\(AppInfo($0).name)”里" } ?? ""
+    for entry in [app, autoOpen, sends] { entry?.isHidden = id == nil }
+    autoOpen?.state = session.autoOpen.covers(id) ? .on : .off
+    sends?.state = rule?.sends == true ? .on : .off
+    languages.title = "译成\(wanted.name)"
     for (item, language) in zip(languages.submenu?.items ?? [], TargetLanguage.all) {
-      item.state = language == session.language ? .on : .off
+      item.state = language == wanted ? .on : .off
     }
   }
 
@@ -92,15 +97,17 @@ final class StatusMenu: NSObject, NSMenuDelegate {
   @objc private func openBarChosen() { DispatchQueue.main.async { self.openBar() } }
   @objc private func resumeChosen() { session.autoOpen.resume(session.autoOpen.currentApp) }
   @objc private func autoOpenChosen() {
-    session.autoOpen.isOn.toggle()
-    Preferences.autoOpen = session.autoOpen.isOn
+    let id = session.autoOpen.currentApp, turnsOn = !session.autoOpen.covers(id)
+    session.rules.update(id) { $0.autoOpens = turnsOn }
+    if turnsOn { session.autoOpen.isOn = true; Preferences.autoOpen = true }
   }
   @objc private func sendsChosen() {
-    session.sendsByReturn.toggle()
-    Preferences.sendsByReturn = session.sendsByReturn
+    session.rules.update(session.autoOpen.currentApp) { $0.sends.toggle() }
   }
   @objc private func settingsChosen() { openSettings() }
-  @objc private func languageChosen(_ sender: NSMenuItem) { session.setLanguage(TargetLanguage.all[sender.tag]) }
+  @objc private func languageChosen(_ sender: NSMenuItem) {
+    session.rules.setLanguage(TargetLanguage.all[sender.tag], for: session.autoOpen.currentApp)
+  }
 }
 
 /// 菜单栏程序不显示主菜单，但没有它，设置窗口就不能用 ⌘W 关。

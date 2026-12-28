@@ -381,16 +381,16 @@ struct Rig {
   // MARK: 开始打字时自动打开
 
   static let wechat = Target(pid: 7, bundleID: "com.tencent.xinWeChat", name: "微信", windowFrame: nil)
-  func autoRig() -> Rig {
+  func autoRig(sends: Bool = false) -> Rig {
     let r = Rig(); r.bridge.front = Self.wechat
-    r.session.autoOpen.apps = ["com.tencent.xinWeChat"]; r.session.autoOpen.isOn = true
+    r.session.rules.apps = [AppRule(id: "com.tencent.xinWeChat", sends: sends)]; r.session.autoOpen.isOn = true
     return r
   }
 
   @Test func 自动打开_按esc_原文放回输入框并暂停() async {
-    let r = autoRig(); let gate = r.session.autoOpen; #expect(gate.isArmed("com.tencent.xinWeChat"))
+    let r = autoRig(sends: true); let gate = r.session.autoOpen; #expect(gate.isArmed("com.tencent.xinWeChat"))
     r.session.openAutomatically(); r.session.textChanged("晚上吃啥", composing: false); await r.until("译文") { r.session.isFresh }
-    r.session.sendsByReturn = true; r.session.escapePressed()
+    r.session.escapePressed()
     await r.until("提示") { r.session.notice != nil }
     #expect(r.bridge.fills.map(\.text) == ["晚上吃啥"]); #expect(r.bridge.sends == [false]); #expect(!r.session.hasKeyboard)
     #expect(gate.isPaused("com.tencent.xinWeChat")); #expect(!gate.isArmed("com.tencent.xinWeChat"))
@@ -416,8 +416,8 @@ struct Rig {
   }
 
   @Test func 自动打开只管选中的软件_搜索时不打开() {
-    let gate = AutoOpenGate(); gate.apps = ["a"]; #expect(!gate.isArmed("a"))
-    gate.isOn = true; #expect(gate.isArmed("a")); #expect(!gate.isArmed("b")); #expect(!gate.isArmed(nil))
+    let rules = AppRules(), gate = AutoOpenGate(rules: rules); rules.apps = [AppRule(id: "a"), AppRule(id: "c", autoOpens: false)]; #expect(!gate.isArmed("a"))
+    gate.isOn = true; #expect(gate.isArmed("a")); #expect(!gate.isArmed("b")); #expect(!gate.isArmed("c")); #expect(!gate.isArmed(nil))
     gate.searchStarted(); #expect(!gate.isArmed("a")); gate.clicked(inSearch: false); #expect(gate.isArmed("a"))
     gate.clicked(inSearch: true); #expect(!gate.isArmed("a")); gate.leftApp("a"); #expect(gate.isArmed("a"))
     gate.pause("a"); gate.leftApp("a"); gate.returnPressed("a"); #expect(!gate.isArmed("a"))
@@ -429,20 +429,46 @@ struct Rig {
   @Test func 默认只填入_打开开关才发送() async {
     let r = autoRig(); await r.openAndType("你好"); #expect(!r.session.returnSends); r.session.returnPressed()
     await r.until("关闭") { r.session.phase == .closed }
-    r.session.sendsByReturn = true; r.bridge.fillResult = .sent; await r.openAndType("再见"); #expect(r.session.returnSends)
+    r.session.rules.update("com.tencent.xinWeChat") { $0.sends = true }; r.bridge.fillResult = .sent; await r.openAndType("再见"); #expect(r.session.returnSends)
     r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
     #expect(r.bridge.sends == [false, true]); #expect(r.session.autoOpen.isArmed("com.tencent.xinWeChat"))
   }
 
-  @Test func 不是聊天软件_开着开关也不发送() async {
-    let r = Rig(); r.session.sendsByReturn = true; await r.openAndType("你好"); #expect(!r.session.returnSends)
+  @Test func 没列出来的软件_从不发送() async {
+    let r = autoRig(sends: true); r.bridge.front = Target(pid: 9, bundleID: "other", name: "别的", windowFrame: nil); await r.openAndType("你好"); #expect(!r.session.returnSends)
     r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.sends == [false])
   }
 
   @Test func 核对不上没发送_说明并把键盘留给聊天框() async {
-    let r = autoRig(); r.session.sendsByReturn = true; r.bridge.fillResult = .filledNotSent
+    let r = autoRig(sends: true); r.bridge.fillResult = .filledNotSent
     await r.openAndType("你好"); r.session.returnPressed(); await r.until("提示") { r.session.notice != nil }
     #expect(r.session.phase == .detached); #expect(!r.session.hasKeyboard); #expect(!r.session.autoOpen.isArmed("com.tencent.xinWeChat"))
     await r.until("提示收起") { r.session.phase == .closed }
+  }
+
+  // MARK: 按软件设置
+
+  @Test func 每个软件各译各的语言_在浮条里改只影响当前软件() async {
+    let r = Rig(), ja = TargetLanguage.all[1], ru = TargetLanguage.all[6], rules = r.session.rules
+    rules.apps = [AppRule(id: "tg", language: ru)]
+    r.bridge.front = Target(pid: 3, bundleID: "tg", name: "TG", windowFrame: nil); await r.openAndType("你好")
+    #expect(r.session.translation == "ru:你好"); r.session.setLanguage(ja); await r.until("换语言") { r.session.translation == "ja:你好" }
+    #expect(rules.language(for: "tg") == ja); #expect(rules.defaultLanguage == .english); r.session.close()
+    r.bridge.front = Target(pid: 4, bundleID: "mail", name: "邮件", windowFrame: nil); await r.openAndType("你好")
+    #expect(r.session.translation == "en:你好"); r.session.setLanguage(ru); #expect(rules.defaultLanguage == ru); #expect(rules.apps.count == 1)
+  }
+
+  @Test func 点到另一个软件再按快捷键_改用那边的语言() async {
+    let r = Rig(); r.session.rules.apps = [AppRule(id: "tg", language: TargetLanguage.all[6])]
+    await r.openAndType("你好"); r.bar.userClicksElsewhere(); r.bridge.front = Target(pid: 3, bundleID: "tg", name: "TG", windowFrame: nil)
+    r.session.hotkeyPressed(); await r.until("改语言") { r.session.translation == "ru:你好" }
+  }
+
+  @Test func 软件规则_增删改和保存() {
+    let rules = AppRules(); var saved = 0; rules.onChange = { saved += 1 }
+    rules.add("a"); rules.add("a"); #expect(rules.apps == [AppRule(id: "a")]); #expect(saved == 1)
+    rules.update("b") { $0.sends = true }; #expect(rules.rule(for: "b") == AppRule(id: "b", autoOpens: false, sends: true))
+    rules.update("a") { $0.language = TargetLanguage.all[1] }; #expect(rules.languages.map(\.code) == ["en", "ja"])
+    rules.remove("a"); #expect(rules.apps.map(\.id) == ["b"]); rules.update(nil) { $0.sends = false }; #expect(rules.apps.count == 1)
   }
 }

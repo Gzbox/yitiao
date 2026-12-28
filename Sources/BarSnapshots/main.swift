@@ -74,10 +74,10 @@ let huge = String(repeating: "这一段特别长，用来看超出最大高度�
 translator.answers[huge] = String(repeating: "This paragraph is very long and is used to check scrolling past the maximum height. ", count: 14)
 s = fresh(); s.textChanged(huge, composing: false); await settle(); save("13-超长滚动", s)
 bridge.app = "com.tencent.xinWeChat"
-func auto() -> BarSession {
-  let s = fresh(); s.close(); s.autoOpen.apps = [bridge.app]; s.autoOpen.isOn = true; s.openAutomatically(); return s
+func auto(sends: Bool = false) -> BarSession {
+  let s = fresh(); s.close(); s.rules.apps = [AppRule(id: bridge.app, sends: sends)]; s.autoOpen.isOn = true; s.openAutomatically(); return s
 }
 s = auto(); s.textChanged(full, composing: false); await settle(); save("14-自动打开", s)
-s = auto(); s.sendsByReturn = true; s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
+s = auto(sends: true); s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
 s = auto(); s.escapePressed(); save("16-自动打开已暂停", s)
-s = fresh(); s.sendsByReturn = true; bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)
+s = auto(sends: true); bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)

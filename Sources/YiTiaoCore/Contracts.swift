@@ -77,16 +77,7 @@ extension BarPresenter {
   public func show(near target: Target?) { show(near: target, takingKeyboard: true) }
 }
 
-/// 按回车就是发送的软件。只在它们里面才会“直接发送”，别处按回车可能是提交表单。
-public enum ChatApps {
-  public static let bundleIDs: Set<String> = [
-    "com.tencent.xinWeChat", "com.tencent.WeWorkMac", "com.tencent.qq", "ru.keepcoder.Telegram", "com.tdesktop.Telegram",
-    "net.whatsapp.WhatsApp", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.microsoft.teams2",
-    "com.electron.lark", "com.bytedance.macos.feishu", "com.alibaba.DingTalkMac",
-  ]
-}
-
-public struct TargetLanguage: Equatable, Hashable, Identifiable, Sendable {
+public struct TargetLanguage: Codable, Equatable, Hashable, Identifiable, Sendable {
   public var code: String
   public var name: String
   public var id: String { code }

@@ -44,12 +44,10 @@ public final class BarSession {
   public private(set) var language: TargetLanguage
   /// 用户一打字就自动出来的，不是按快捷键叫出来的。
   public private(set) var openedAutomatically = false
-  public let autoOpen = AutoOpenGate()
-  /// 在聊天软件里按回车直接发送。关着时只填入。
-  public var sendsByReturn = false
+  public let rules: AppRules
+  public let autoOpen: AutoOpenGate
 
   @ObservationIgnored public weak var presenter: BarPresenter?
-  @ObservationIgnored public var onLanguageChange: ((TargetLanguage) -> Void)?
 
   @ObservationIgnored private let bridge: FieldBridge
   @ObservationIgnored private let translator: Translator
@@ -68,8 +66,10 @@ public final class BarSession {
   /// 每次启动翻译加一。超时后放弃的那次即使晚到，也不能动新一次的状态。
   @ObservationIgnored private var run = 0
 
-  public init(bridge: FieldBridge, translator: Translator, language: TargetLanguage = .english, timing: Timing = .init()) {
-    self.bridge = bridge; self.translator = translator; self.language = language; self.timing = timing
+  public init(bridge: FieldBridge, translator: Translator, rules: AppRules = AppRules(), timing: Timing = .init()) {
+    self.bridge = bridge; self.translator = translator; self.rules = rules; self.timing = timing
+    autoOpen = AutoOpenGate(rules: rules)
+    language = rules.defaultLanguage
   }
 
   public var isFresh: Bool { !original.isEmpty && translationSource == original && !translation.isEmpty }
@@ -77,7 +77,7 @@ public final class BarSession {
 
   /// 现在按回车会不会发送，界面据此写按键提示。
   public var returnSends: Bool {
-    sendsByReturn && target?.bundleID.map(ChatApps.bundleIDs.contains) == true && bridge.canFill
+    rules.rule(for: target?.bundleID)?.sends == true && bridge.canFill
   }
 
   public var primaryAction: PrimaryAction {
@@ -116,6 +116,7 @@ public final class BarSession {
     reset()
     target = bridge.frontmostTarget()
     autoOpen.resume(target?.bundleID)
+    language = rules.language(for: target?.bundleID)
     phase = .editing
     presenter?.show(near: target)
   }
@@ -126,6 +127,7 @@ public final class BarSession {
     guard !replacingAll, !copyOnly else { presenter?.show(near: target); return }
     target = bridge.frontmostTarget() ?? target
     autoOpen.resume(target?.bundleID)
+    useLanguage(rules.language(for: target?.bundleID))
     phase = .editing
     notice = nil
     presenter?.show(near: target)
@@ -249,8 +251,14 @@ public final class BarSession {
 
   public func setLanguage(_ new: TargetLanguage) {
     guard new != language else { return }
+    // 在哪个软件里改的，就记在哪个软件上。
+    rules.setLanguage(new, for: target?.bundleID)
+    useLanguage(new)
+  }
+
+  private func useLanguage(_ new: TargetLanguage) {
+    guard new != language else { return }
     language = new
-    onLanguageChange?(new)
     translation = ""; translationSource = ""
     guard phase != .closed else { return }
     keepOpen()

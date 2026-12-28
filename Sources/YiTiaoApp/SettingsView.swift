@@ -43,40 +43,16 @@ final class SettingsModel {
     self.isLive = isLive; self.openPermissionSettings = openPermissionSettings
   }
 
-  var language: TargetLanguage {
-    get { session.language }
-    set {
-      session.setLanguage(newValue)
-      if isLive { readiness.languagePack = nil }
-    }
-  }
+  var language: TargetLanguage { readiness.language }
 
   var autoOpens: Bool {
     get { session.autoOpen.isOn }
     set { session.autoOpen.isOn = newValue; if isLive { Preferences.autoOpen = newValue } }
   }
 
-  var sendsByReturn: Bool {
-    get { session.sendsByReturn }
-    set { session.sendsByReturn = newValue; if isLive { Preferences.sendsByReturn = newValue } }
-  }
-
-  var autoOpenApps: [AppInfo] { session.autoOpen.apps.map(AppInfo.init) }
-
-  func addApp(_ id: String?) {
-    guard let id, !session.autoOpen.apps.contains(id) else { return }
-    session.autoOpen.apps.append(id)
-    if isLive { Preferences.autoOpenApps = session.autoOpen.apps }
-  }
-
-  func removeApp(_ id: String) {
-    session.autoOpen.apps.removeAll { $0 == id }
-    if isLive { Preferences.autoOpenApps = session.autoOpen.apps }
-  }
-
   /// 正开着、还没加进来的软件，多半就是用户想加的。
   var suggestedApps: [AppInfo] {
-    let added = Set(session.autoOpen.apps + [Bundle.main.bundleIdentifier ?? ""])
+    let added = Set(session.rules.apps.map(\.id) + [Bundle.main.bundleIdentifier ?? ""])
     return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
       .compactMap(\.bundleIdentifier).filter { !added.contains($0) }.map(AppInfo.init)
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -88,7 +64,7 @@ final class SettingsModel {
     panel.allowedContentTypes = [.application]
     panel.prompt = "添加"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    addApp(Bundle(url: url)?.bundleIdentifier)
+    if let id = Bundle(url: url)?.bundleIdentifier { session.rules.add(id) }
   }
 
   var opensAtLogin: Bool {
@@ -106,9 +82,8 @@ final class SettingsModel {
   func keepRefreshing() async {
     guard isLive else { return }
     while !Task.isCancelled {
-      let asked = language
-      let latest = await Readiness.current(language: asked, translator: translator)
-      if asked == language, latest != readiness { readiness = latest }
+      let latest = await Readiness.current(languages: session.rules.languages, translator: translator)
+      if latest != readiness { readiness = latest }
       try? await Task.sleep(for: .seconds(1))
     }
   }
@@ -137,12 +112,15 @@ final class SettingsModel {
 
 struct SettingsView: View {
   @Bindable var model: SettingsModel
+  @Bindable private var rules: AppRules
   @State private var shortcut = KeyboardShortcuts.getShortcut(for: .openBar)
+
+  init(model: SettingsModel) { self.model = model; rules = model.session.rules }
 
   var body: some View {
     Form {
       Section { usage }
-      autoOpenSection
+      appsSection
       Section {
         LabeledContent("快捷键") {
           KeyboardShortcuts.Recorder(for: .openBar) { shortcut = $0 }
@@ -150,13 +128,6 @@ struct SettingsView: View {
             .shortcutValidation {
               $0.modifiers == .command ? .disallow(reason: "只用 ⌘ 加一个键容易和其他软件冲突，请再加上 ⌃、⌥ 或 ⇧。") : .allow
             }
-        }
-        Picker("译成", selection: $model.language) {
-          ForEach(TargetLanguage.all) { Text($0.name).tag($0) }
-        }
-        Toggle(isOn: $model.sendsByReturn) {
-          Text("按回车直接发送")
-          Text("只在微信这类聊天软件里有效。发送前会核对输入框里只有这句译文，对不上就只填入。")
         }
         Toggle("登录时自动启动", isOn: $model.opensAtLogin)
         if model.readiness.loginItem == .requiresApproval {
@@ -180,43 +151,81 @@ struct SettingsView: View {
     .formStyle(.grouped)
     .scrollDisabled(true)
     .fixedSize(horizontal: false, vertical: true)
-    .frame(width: 500)
-    .task(id: model.language) { await model.keepRefreshing() }
+    .frame(width: 520)
+    .task(id: model.session.rules.languages) { await model.keepRefreshing() }
   }
 
-  private var autoOpenSection: some View {
+  /// 每个软件一行，各设各的；最后一行管没列出来的。
+  private var appsSection: some View {
     Section {
       Toggle(isOn: $model.autoOpens) {
         Text("开始打字时自动打开")
-        Text("在下面的软件里一打字，浮条就出来。这句不想译就按 esc，字会放回输入框，之后按快捷键恢复。")
+        Text("在勾选的软件里一打字，浮条就出来。这句不想译就按 esc，字会放回输入框，之后按快捷键恢复。")
       }
-      if model.autoOpens {
-        ForEach(model.autoOpenApps) { app in
-          HStack {
-            Image(nsImage: app.icon).resizable().frame(width: 20, height: 20)
-            Text(app.name)
-            Spacer()
-            Button("移除", systemImage: "minus.circle") { model.removeApp(app.id) }
-              .labelStyle(.iconOnly).buttonStyle(.borderless).help("移除\(app.name)")
+      Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+        GridRow {
+          Text("软件").frame(maxWidth: .infinity, alignment: .leading)
+          if model.autoOpens { Text("自动打开").gridColumnAlignment(.center) }
+          Text("按回车")
+          Text("译成")
+          Text("")
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        ForEach($rules.apps) { $rule in
+          let app = AppInfo(rule.id)
+          GridRow {
+            HStack(spacing: 8) {
+              Image(nsImage: app.icon).resizable().frame(width: 20, height: 20)
+              Text(app.name).lineLimit(1).truncationMode(.middle)
+            }
+            if model.autoOpens { Toggle("在\(app.name)里自动打开", isOn: $rule.autoOpens).toggleStyle(.checkbox).labelsHidden() }
+            Picker("在\(app.name)里按回车", selection: $rule.sends) {
+              Text("填入").tag(false)
+              Text("直接发送").tag(true)
+            }
+            .labelsHidden().fixedSize()
+            languagePicker("在\(app.name)里译成", $rule.language)
+            Button("移除\(app.name)", systemImage: "minus.circle") { rules.remove(rule.id) }
+              .labelStyle(.iconOnly).buttonStyle(.borderless).help("移除，改按“其他软件”处理")
           }
         }
-        Menu("添加软件…") {
-          ForEach(model.suggestedApps) { app in Button(app.name) { model.addApp(app.id) } }
-          Divider()
-          Button("从“应用程序”里选…") { model.chooseApp() }
-        }
-        .fixedSize()
-        if !model.readiness.accessibility {
-          Text("要先允许下面的“填入译文”，自动打开才有效。").font(.callout).foregroundStyle(.orange)
+        GridRow {
+          Text("其他软件").foregroundStyle(.secondary)
+          if model.autoOpens { Text("—").foregroundStyle(.tertiary).accessibilityLabel("不自动打开") }
+          Text("填入").foregroundStyle(.secondary).padding(.leading, 8)
+          languagePicker("在其他软件里译成", $rules.defaultLanguage)
+          Text("")
         }
       }
+      Menu("添加软件…") {
+        ForEach(model.suggestedApps) { app in Button(app.name) { rules.add(app.id) } }
+        Divider()
+        Button("从“应用程序”里选…") { model.chooseApp() }
+      }
+      .fixedSize()
+    } footer: {
+      VStack(alignment: .leading, spacing: 4) {
+        if rules.apps.contains(where: \.sends) {
+          Text("直接发送前会核对输入框：里面只有这句译文才发，有草稿或对不上就只填入。")
+        }
+        if model.autoOpens, !model.readiness.accessibility {
+          Text("要先允许下面的“填入译文”，自动打开才有效。").foregroundStyle(.orange)
+        }
+      }
+      .font(.callout).foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
+  }
+
+  private func languagePicker(_ title: String, _ selection: Binding<TargetLanguage>) -> some View {
+    Picker(title, selection: selection) { ForEach(TargetLanguage.all) { Text($0.name).tag($0) } }
+      .labelsHidden().fixedSize()
   }
 
   private var usage: some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(headline).font(.headline)
-      Text((model.sendsByReturn ? "" : "只填入，不会替你发送。") + "框里已经打好字时，连按两次快捷键可以整段翻译。")
+      Text("框里已经打好字时，连按两次快捷键可以整段翻译。")
         .foregroundStyle(.secondary)
     }
     .fixedSize(horizontal: false, vertical: true)
@@ -224,11 +233,11 @@ struct SettingsView: View {
 
   private var headline: String {
     guard let shortcut else { return "先在下面设一个快捷键，之后在任何输入框里按它就能用。" }
-    let verb = model.sendsByReturn ? "发送" : "填入"
-    if model.autoOpens, !model.autoOpenApps.isEmpty {
-      return "在\(model.autoOpenApps.map(\.name).joined(separator: "、"))里直接打中文，再按回车\(verb)译文。别处先按 \(shortcut.description)。"
+    let automatic = model.autoOpens ? rules.apps.filter(\.autoOpens).map { AppInfo($0.id).name } : []
+    if !automatic.isEmpty {
+      return "在\(automatic.joined(separator: "、"))里直接打中文，再按回车。别处先按 \(shortcut.description)。"
     }
-    return "点一下要打字的输入框，按 \(shortcut.description)，打中文，再按回车\(verb)译文。"
+    return "点一下要打字的输入框，按 \(shortcut.description)，打中文，再按回车填入译文。"
   }
 
   private var accessibilityRow: some View {

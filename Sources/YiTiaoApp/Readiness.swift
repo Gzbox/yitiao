@@ -8,15 +8,21 @@ import YiTiaoCore
 struct Readiness: Equatable {
   var accessibility: Bool
   var clipboard: NSPasteboard.AccessBehavior
+  /// 用到的语言里第一个还没下载的；都下载了就是第一个。
+  var language = TargetLanguage.english
   /// 还没查到时为 nil。
   var languagePack: LanguageAvailability.Status?
   var loginItem: SMAppService.Status
 
-  static func current(language: TargetLanguage, translator: AppleTranslator) async -> Readiness {
-    let pack = await translator.status(for: language)
+  static func current(languages: [TargetLanguage], translator: AppleTranslator) async -> Readiness {
+    var language = languages.first ?? .english, pack = await translator.status(for: language)
+    for other in languages.dropFirst() where pack == .installed {
+      let status = await translator.status(for: other)
+      if status != .installed { language = other; pack = status }
+    }
     return Readiness(
       accessibility: AXIsProcessTrusted(), clipboard: NSPasteboard.general.accessBehavior,
-      languagePack: pack, loginItem: SMAppService.mainApp.status)
+      language: language, languagePack: pack, loginItem: SMAppService.mainApp.status)
   }
 
   /// 缺了就没法用。剪贴板只是每次多一次询问，不算在内，免得每次启动都弹设置。

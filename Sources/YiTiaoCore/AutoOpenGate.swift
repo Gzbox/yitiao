@@ -4,8 +4,7 @@ import Observation
 @Observable
 public final class AutoOpenGate {
   public var isOn = false { didSet { if isOn != oldValue { paused = []; filled = []; isSearching = false } } }
-  /// 在哪些软件里自动打开，存的是软件标识。
-  public var apps: [String] = []
+  private let rules: AppRules
   /// 用户按 esc 表示这里先不译，按快捷键才恢复。
   private var paused: Set<String> = []
   /// 译文填进去了、还没发出去。这时打字多半是在改译文，不能把字抢走。
@@ -14,9 +13,9 @@ public final class AutoOpenGate {
   /// 现在位于最前的软件。
   public var currentApp: String?
 
-  public init() {}
+  public init(rules: AppRules) { self.rules = rules }
 
-  public func covers(_ app: String?) -> Bool { isOn && app.map(apps.contains) == true }
+  public func covers(_ app: String?) -> Bool { isOn && rules.rule(for: app)?.autoOpens == true }
   public func isPaused(_ app: String?) -> Bool { covers(app) && app.map(paused.contains) == true }
   public var isPausedHere: Bool { isPaused(currentApp) }
   public func isArmed(_ app: String?) -> Bool {

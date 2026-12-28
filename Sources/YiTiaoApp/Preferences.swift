@@ -8,7 +8,7 @@ extension KeyboardShortcuts.Name {
 
 enum Preferences {
   private static let languageKey = "targetLanguage", launchedKey = "hasLaunched"
-  private static let autoOpenKey = "autoOpen", autoOpenAppsKey = "autoOpenApps", sendsKey = "sendsByReturn"
+  private static let autoOpenKey = "autoOpen", appRulesKey = "appRules"
 
   static var language: TargetLanguage {
     get {
@@ -23,15 +23,13 @@ enum Preferences {
     set { UserDefaults.standard.set(newValue, forKey: autoOpenKey) }
   }
 
-  /// 没设过时只有微信。
-  static var autoOpenApps: [String] {
-    get { UserDefaults.standard.stringArray(forKey: autoOpenAppsKey) ?? ["com.tencent.xinWeChat"] }
-    set { UserDefaults.standard.set(newValue, forKey: autoOpenAppsKey) }
-  }
-
-  static var sendsByReturn: Bool {
-    get { UserDefaults.standard.bool(forKey: sendsKey) }
-    set { UserDefaults.standard.set(newValue, forKey: sendsKey) }
+  /// 没设过时只有微信：一打字就打开，按回车只填入。
+  static var appRules: [AppRule] {
+    get {
+      guard let data = UserDefaults.standard.data(forKey: appRulesKey) else { return [AppRule(id: "com.tencent.xinWeChat")] }
+      return (try? JSONDecoder().decode([AppRule].self, from: data)) ?? []
+    }
+    set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: appRulesKey) }
   }
 
   static var hasLaunched: Bool {

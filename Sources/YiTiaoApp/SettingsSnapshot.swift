@@ -28,9 +28,7 @@ enum SettingsSnapshot {
       }
       let auto = model(states[3].1)
       auto.autoOpens = true
-      auto.sendsByReturn = true
-      auto.addApp("com.tencent.xinWeChat")
-      auto.addApp("com.apple.MobileSMS")
+      auto.session.rules.apps.append(AppRule(id: "com.apple.MobileSMS", sends: true, language: TargetLanguage.all[1]))
       save(SettingsView(model: auto), "settings-auto-\(suffix)", dark: dark, to: directory)
       for (name, phase) in [("waiting", DownloadView.Phase.waiting), ("stopped", .stopped), ("ready", .ready)] {
         let view = DownloadView(language: .english, translator: nil, close: {}, phase: phase)
@@ -42,6 +40,7 @@ enum SettingsSnapshot {
   private static func model(_ readiness: Readiness) -> SettingsModel {
     let translator = AppleTranslator()
     let session = BarSession(bridge: NoBridge(), translator: translator)
+    session.rules.apps = [AppRule(id: "com.tencent.xinWeChat")]
     return SettingsModel(session: session, translator: translator, readiness: readiness, isLive: false) {}
   }
 
