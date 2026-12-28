@@ -31,8 +31,14 @@ identity="$(security find-identity -v -p codesigning | sed -n 's/.*) \([0-9A-F]\
 if [[ -n "$identity" ]]; then
   echo "使用 Apple Development 证书"
 else
-  echo "没有找到 Apple Development 证书，改用临时签名"
-  identity="-"
+  # 本机自建的证书不受系统信任，所以这里不能加 -v。
+  identity="$(security find-identity -p codesigning | sed -n 's/.*) \([0-9A-F]\{40\}\) "YiTiao Local Signing".*/\1/p' | head -n 1)"
+  if [[ -n "$identity" ]]; then
+    echo "使用本机证书"
+  else
+    echo "没有找到签名证书，改用临时签名"
+    identity="-"
+  fi
 fi
 # 有辅助功能权限的程序容易被借道，hardened runtime 可以挡住往里注入代码。
 codesign --force --options runtime --timestamp=none --sign "$identity" "$stage/译条.app"
@@ -43,6 +49,6 @@ mv "$stage/译条.app" "$app"
 
 echo "==> 完成：$PWD/$app"
 if [[ "$identity" == "-" ]]; then
-  echo "提醒：重新编译后可能要重新授权。如果系统设置里已经打开却不起作用，先把译条从列表里删掉再添加。"
+  echo "提醒：重新编译后可能要重新授权。先跑一次 scripts/create-signing-identity.sh 就不用了。如果系统设置里已经打开却不起作用，先把译条从列表里删掉再添加。"
 fi
 if pgrep -xq YiTiao; then echo "提醒：译条正在运行，退出后重新打开才会用上新版本。"; fi
