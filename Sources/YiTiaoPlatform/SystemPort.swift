@@ -3,11 +3,11 @@ import ApplicationServices
 
 /// 要模拟的按键。
 package enum Stroke: Equatable, Sendable {
-  case selectAll, copy, paste, moveRight
+  case selectAll, copy, paste, moveRight, send
 
   /// 这是美式键位的键码。法语 AZERTY 等布局下位置不同，会按错键；中文输入法用的都是美式布局。
   var key: CGKeyCode {
-    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124 }
+    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124; case .send: 36 }
   }
 
   var flags: CGEventFlags {
@@ -16,11 +16,14 @@ package enum Stroke: Equatable, Sendable {
     case .selectAll, .copy, .paste: [.maskCommand, CGEventFlags(rawValue: 0x8)]
     // 真实方向键自带这两个标记。
     case .moveRight: [.maskNumericPad, .maskSecondaryFn]
+    case .send: []
     }
   }
 
   /// 打在自己发出的事件上，拦截器据此放行。
   nonisolated package static let mark: Int64 = 0x5954_4941_4F
+  /// 发送期间存下、补打出来的字。和真按键一样对待，自动打开也认它。
+  nonisolated package static let replayMark: Int64 = 0x5954_4941_50
 }
 
 /// 和系统打交道的动作。单独拎出来，测试才能用假的目标软件跑完整流程，不碰真键盘。
@@ -31,13 +34,13 @@ package struct SystemPort {
   package var heldModifiers: @MainActor () -> CGEventFlags
   package var activate: @MainActor (pid_t) -> Void
   package var press: @MainActor (Stroke, pid_t) -> Bool
-  /// 开始拦回车，最多拦这么久。拦不了返回 nil。
-  package var blockReturns: @MainActor (Duration) -> ReturnBlocking?
+  /// 开始拦回车，最多拦这么久；第二个参数为 true 时把其他打字也存下来。拦不了返回 nil。
+  package var blockReturns: @MainActor (Duration, Bool) -> ReturnBlocking?
 
   package init(isTrusted: @escaping @MainActor () -> Bool, frontmostPID: @escaping @MainActor () -> pid_t?,
                hasOwnKeyWindow: @escaping @MainActor () -> Bool, heldModifiers: @escaping @MainActor () -> CGEventFlags,
                activate: @escaping @MainActor (pid_t) -> Void, press: @escaping @MainActor (Stroke, pid_t) -> Bool,
-               blockReturns: @escaping @MainActor (Duration) -> ReturnBlocking?) {
+               blockReturns: @escaping @MainActor (Duration, Bool) -> ReturnBlocking?) {
     self.isTrusted = isTrusted; self.frontmostPID = frontmostPID; self.hasOwnKeyWindow = hasOwnKeyWindow
     self.heldModifiers = heldModifiers; self.activate = activate; self.press = press; self.blockReturns = blockReturns
   }
@@ -52,7 +55,7 @@ package struct SystemPort {
     },
     activate: { NSRunningApplication(processIdentifier: $0)?.activate() },
     press: post,
-    blockReturns: { ReturnKeyTap(limit: $0) }
+    blockReturns: { ReturnKeyTap(limit: $0, holdsTyping: $1) }
   )
 
   private static func post(_ stroke: Stroke, to pid: pid_t) -> Bool {

@@ -3,6 +3,7 @@ import YiTiaoPlatform
 
 let usage = """
   用法：FillHarness [--count N] [--scenario all|empty|replace|double-return|focus-lost|image-clipboard|bring-in]
+        FillHarness --auto-open [--count N]    测试“一打字就打开”：真按键、真输入法，在自己的测试窗口里
         FillHarness --dry-run    只跑不抢焦点、不发按键、不碰通用剪贴板的检查
   退出码：0 全部通过，1 有失败，2 没法开始，3 被打断
   """
@@ -17,6 +18,8 @@ var scenarios = Scenario.allCases
 var rest = CommandLine.arguments.dropFirst()
 var mode = "real"
 var argument = ""
+/// “1/3” 表示只跑三份里的第一份，几份可以同时跑。
+var part: [Int] = []
 while let flag = rest.popFirst() {
   switch flag {
   case "--count":
@@ -28,6 +31,8 @@ while let flag = rest.popFirst() {
     guard let one = Scenario(rawValue: name) else { quit("没有这个场景：\(name)\n" + usage, code: 2) }
     scenarios = [one]
   case "--dry-run": mode = "dry"
+  case "--auto-open": mode = "auto"
+  case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"
   case "--read-pasteboard": mode = "read"; argument = rest.popFirst() ?? ""
@@ -38,9 +43,15 @@ while let flag = rest.popFirst() {
 
 switch mode {
 case "dry":
+  guard part.isEmpty || (part.count == 2 && part[0] >= 1 && part[0] <= part[1]) else { quit("--part 的写法是 1/3", code: 2) }
   // 不创建 NSApplication，进程就不会出现在程序坞，也不可能抢焦点。
-  Task { exit(await DryRun().run()) }
+  Task { exit(await DryRun().run(part: part)) }
   RunLoop.main.run()
+case "auto":
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  Task { exit(await AutoOpenTest(count: count).run()) }
+  app.run()
 case "read":
   DryRun.printPasteboard(named: argument)
 case "window":

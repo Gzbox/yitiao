@@ -28,6 +28,10 @@ public enum BringInResult: Equatable, Sendable {
 public enum FillResult: Equatable, Sendable {
   /// 译文已被取走。微信不会确认真的填好，所以这只是“大概率成功”。
   case filled
+  /// 已填入，核对过框里就是这句，并替用户按了发送。
+  case sent
+  /// 已填入，但框里还有别的内容或没法核对，没有发送。
+  case filledNotSent
   /// 等到超时也没有软件来取译文。
   case notConsumed
   case needsPermission
@@ -44,7 +48,10 @@ public protocol FieldBridge: AnyObject {
   /// 有没有填入所需的权限。要在让出键盘之前就知道。
   var canFill: Bool { get }
   /// 把 text 贴进 target。replacingAll 为 true 时先全选。期间拦住回车，完成后再拦 0.3 秒；最多 2 秒。
-  func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult
+  ///
+  /// sending 为 true 时，贴好后读回框里的全部内容，和 text 完全一致才按回车发送。
+  /// 期间用户打的字先存着，发完再补打，不让它们混进要发的内容。
+  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult
   /// 普通复制，留在剪贴板里给用户自己粘贴。
   func copy(_ text: String)
   func openPermissionSettings()
@@ -68,6 +75,15 @@ public protocol BarPresenter: AnyObject {
 
 extension BarPresenter {
   public func show(near target: Target?) { show(near: target, takingKeyboard: true) }
+}
+
+/// 按回车就是发送的软件。只在它们里面才会“直接发送”，别处按回车可能是提交表单。
+public enum ChatApps {
+  public static let bundleIDs: Set<String> = [
+    "com.tencent.xinWeChat", "com.tencent.WeWorkMac", "com.tencent.qq", "ru.keepcoder.Telegram", "com.tdesktop.Telegram",
+    "net.whatsapp.WhatsApp", "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.microsoft.teams2",
+    "com.electron.lark", "com.bytedance.macos.feishu", "com.alibaba.DingTalkMac",
+  ]
 }
 
 public struct TargetLanguage: Equatable, Hashable, Identifiable, Sendable {

@@ -26,6 +26,12 @@ enum SettingsSnapshot {
       for (name, readiness) in states {
         save(SettingsView(model: model(readiness)), "settings-\(name)-\(suffix)", dark: dark, to: directory)
       }
+      let auto = model(states[3].1)
+      auto.autoOpens = true
+      auto.sendsByReturn = true
+      auto.addApp("com.tencent.xinWeChat")
+      auto.addApp("com.apple.MobileSMS")
+      save(SettingsView(model: auto), "settings-auto-\(suffix)", dark: dark, to: directory)
       for (name, phase) in [("waiting", DownloadView.Phase.waiting), ("stopped", .stopped), ("ready", .ready)] {
         let view = DownloadView(language: .english, translator: nil, close: {}, phase: phase)
         save(view, "settings-download-\(name)-\(suffix)", dark: dark, to: directory)
@@ -64,7 +70,7 @@ enum SettingsSnapshot {
     func frontmostTarget() -> Target? { nil }
     func bringIn(from target: Target) async -> BringInResult { .nothing }
     func collapseSelection(in target: Target) async {}
-    func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult { .notConsumed }
+    func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { .notConsumed }
     func copy(_ text: String) {}
     func openPermissionSettings() {}
   }

@@ -3,8 +3,10 @@ import Foundation
 import Synchronization
 
 package protocol ReturnBlocking: AnyObject {
-  /// 再拦这么久就放开。
+  /// 再拦这么久就放开。存着的字不要了，之后打的字马上放行：没发成时补打出来，会混进还没发的内容。
   func release(after: Duration)
+  /// 把存着的字按原顺序补打出来，补完就放开。
+  func replay()
 }
 
 /// 判断一个回车事件该不该吃掉。
@@ -14,8 +16,27 @@ nonisolated package struct ReturnKeyFilter: Sendable {
   /// 按下被吃掉、还没抬起的键。它的连发和抬起也要吃掉，否则用户按住不放时，放开拦截的瞬间就漏进去了。
   package private(set) var held: Set<Int64>
 
-  package init(releaseAt: ContinuousClock.Instant, held: Set<Int64> = []) {
-    self.releaseAt = releaseAt; self.held = held
+  /// 替用户发送的那半秒里，他多半已经在打下一句。先存着，免得落进聊天框、混进要发的内容。
+  package var holdsTyping: Bool
+  /// 按下已存起来、还没抬起的键，抬起要跟着存。
+  private var typed: Set<Int64> = []
+
+  package init(releaseAt: ContinuousClock.Instant, held: Set<Int64> = [], holdsTyping: Bool = false) {
+    self.releaseAt = releaseAt; self.held = held; self.holdsTyping = holdsTyping
+  }
+
+  package enum Verdict: Equatable, Sendable { case pass, swallow, hold }
+
+  /// 回车只吃不存：补打出来的回车会把还没看过的下一句发出去。带 ⌘ 或 ⌃ 的放行，用户随时能切走。
+  package mutating func verdict(
+    key: Int64, isDown: Bool, isRepeat: Bool, isShortcut: Bool, at now: ContinuousClock.Instant
+  ) -> Verdict {
+    if Self.keys.contains(key) { return swallows(key: key, isDown: isDown, isRepeat: isRepeat, at: now) ? .swallow : .pass }
+    guard holdsTyping, now < releaseAt else { return .pass }
+    if !isDown { return typed.remove(key) != nil ? .hold : .pass }
+    guard !isShortcut else { return .pass }
+    typed.insert(key)
+    return .hold
   }
 
   package mutating func swallows(key: Int64, isDown: Bool, isRepeat: Bool, at now: ContinuousClock.Instant) -> Bool {
@@ -30,15 +51,18 @@ nonisolated package struct ReturnKeyFilter: Sendable {
 /// 用系统事件监听拦回车。跑在自己的线程上：主线程卡住时照样能拦、也照样能按时放开。
 /// 局限：别的软件开着“安全输入”（如密码框）时，系统不把按键交给监听，拦不住。
 nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
-  private struct State { var filter: ReturnKeyFilter; var looseSince: ContinuousClock.Instant?; var revived = 0 }
+  private struct State {
+    var filter: ReturnKeyFilter; var looseSince: ContinuousClock.Instant?; var revived = 0
+    var typing: [CGEvent] = []
+  }
   private let state: Mutex<State>
   /// 只在 init 里、线程启动之前写一次。
   private var tap: CFMachPort?
 
-  init?(limit: Duration) {
+  init?(limit: Duration, holdsTyping: Bool) {
     // 触发填入的那次回车可能还按着，它的按下没经过这里，要补记上。
     let held = ReturnKeyFilter.keys.filter { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
-    state = Mutex(State(filter: ReturnKeyFilter(releaseAt: .now + limit, held: Set(held))))
+    state = Mutex(State(filter: ReturnKeyFilter(releaseAt: .now + limit, held: Set(held), holdsTyping: holdsTyping)))
     let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
     tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
@@ -57,8 +81,31 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
   }
 
   func release(after delay: Duration) {
-    state.withLock { $0.filter.releaseAt = .now + delay }
+    state.withLock { s in
+      s.filter.releaseAt = .now + delay
+      s.filter.holdsTyping = false
+      s.typing = []
+    }
   }
+
+  func replay() {
+    while true {
+      // 补打期间用户还在打的字接着存，直到一个不剩才放开，先后顺序才不会乱。
+      let batch = state.withLock { s in
+        let batch = s.typing
+        s.typing = []
+        if batch.isEmpty { s.filter.holdsTyping = false; s.filter.releaseAt = .now }
+        return Batch(events: batch)
+      }.events
+      if batch.isEmpty { return }
+      for event in batch {
+        event.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
+        event.post(tap: .cgSessionEventTap)
+      }
+    }
+  }
+
+  private struct Batch: @unchecked Sendable { let events: [CGEvent] }
 
   private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -70,10 +117,17 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
       if retry, let tap { CGEvent.tapEnable(tap: tap, enable: true) }
       return false
     }
-    guard type == .keyDown || type == .keyUp, event.getIntegerValueField(.eventSourceUserData) != Stroke.mark else { return false }
+    guard type == .keyDown || type == .keyUp,
+          ![Stroke.mark, Stroke.replayMark].contains(event.getIntegerValueField(.eventSourceUserData)) else { return false }
     let key = event.getIntegerValueField(.keyboardEventKeycode)
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-    return state.withLock { $0.filter.swallows(key: key, isDown: type == .keyDown, isRepeat: isRepeat, at: .now) }
+    let isShortcut = !event.flags.isDisjoint(with: [.maskCommand, .maskControl])
+    let copy = Batch(events: event.copy().map { [$0] } ?? [])
+    return state.withLock { s in
+      let verdict = s.filter.verdict(key: key, isDown: type == .keyDown, isRepeat: isRepeat, isShortcut: isShortcut, at: .now)
+      if verdict == .hold { s.typing += copy.events }
+      return verdict != .pass
+    }
   }
 
   private func run() {

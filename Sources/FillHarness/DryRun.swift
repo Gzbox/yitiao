@@ -7,14 +7,15 @@ final class DryRun {
   private var passed = 0
   private var failed = 0
 
-  func run() async -> Int32 {
+  func run(part: [Int]) async -> Int32 {
     let groups: [(String, () async -> Void)] = [
       ("窗口坐标", windowFrames), ("回车拦截的判断", returnFilter), ("按键事件的内容", strokes),
       ("跨进程延迟取译文", crossProcess),
-      ("填入", fills), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
+      ("填入", fills), ("直接发送", sends), ("自动打开的判断", autoOpening), ("存下打的字", typingHold), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
       ("剪贴板读取被拒", denied), ("带入", bringIns), ("取消全选", collapse),
     ]
-    for (name, body) in groups {
+    // 每个用例都用自己的剪贴板，分几份同时跑也不会互相影响。
+    for (index, (name, body)) in groups.enumerated() where part.isEmpty || index % part[1] == part[0] - 1 {
       let before = failed, start = ContinuousClock.now
       await body()
       print("\(failed == before ? "通过" : "失败")  \(name)  \(start.duration(to: .now).ms) ms")
@@ -159,6 +160,122 @@ final class DryRun {
     expect(slow.clipboard != slow.original, "刚被取走时不急着恢复，免得再读一遍读到旧内容")
     await slow.untilRestored()
     equal(slow.clipboard, slow.original, "慢的软件之后也恢复剪贴板")
+  }
+
+  private func sends() async {
+    let rig = Rig()
+    var result = await rig.fill("Hello", sending: true)
+    equal(result.0, .sent, "空框直接发送")
+    equal(rig.sent, ["Hello"], "发出去的内容")
+    expect(result.1 < 1200, "第一次发送不让人久等", "\(result.1) ms")
+    equal(rig.returns.last?.holdsTyping, true, "发送期间存着打的字")
+    await sleep(120)
+    equal(rig.returns.last?.replays, 1, "发完把存着的字补打出来")
+    equal(rig.returns.last?.calls, [], "补打之前一直存着")
+    result = await rig.fill("Again", sending: true)
+    equal(rig.sent, ["Hello", "Again"], "连着发第二句")
+    expect(result.1 < 600, "之后每次发送更快", "\(result.1) ms")
+    print("  连着发的第二句用了 \(result.1) ms")
+    await rig.untilRestored()
+    equal(rig.clipboard, rig.original, "发送后剪贴板也恢复")
+
+    let draft = Rig(text: "还没写完的草稿 ")
+    equal(await draft.fill("Hello", sending: true).0, .filledNotSent, "框里有草稿就不发")
+    equal(draft.sent, [], "草稿没有被发出去")
+    equal(draft.text, "还没写完的草稿 Hello", "草稿和译文都在")
+    equal(draft.selected, false, "核对后取消全选")
+    equal(draft.returns.last?.released, .milliseconds(300), "没发成也多拦一会儿回车，不让草稿被连按发出去")
+
+    let whole = Rig(text: "中文")
+    equal(await whole.fill("English", replacingAll: true, sending: true).0, .sent, "带入的整段替换后发送")
+    equal(whole.sent, ["English"], "只发译文")
+
+    let altered = Rig()
+    altered.alters = { $0.uppercased() }
+    equal(await altered.fill("Hello", sending: true).0, .filledNotSent, "软件改动了文字就不发")
+    equal(altered.sent, [], "改动过的没有发出去")
+
+    let lines = Rig()
+    lines.alters = { $0.replacingOccurrences(of: "\n", with: "\r\n") }
+    equal(await lines.fill("a\nb", sending: true).0, .sent, "只是换行写法不同，照常发送")
+
+    let newline = Rig()
+    newline.returnIsNewline = true
+    equal(await newline.fill("Hello", sending: true).0, .filledNotSent, "回车只换行时如实说没发")
+
+    let away = Rig()
+    away.onStroke = { [unowned away] in if $0 == .copy { away.front = 1 } }
+    equal(await away.fill("Hello", sending: true).0, .filledNotSent, "核对时切走了就不发")
+    equal(away.sent, [], "切走后没有发送")
+
+    let denied = Rig()
+    denied.behavior = .alwaysDeny
+    equal(await denied.fill("Hello", sending: true).0, .filledNotSent, "读不了剪贴板就没法核对，不发")
+
+    let plain = Rig()
+    _ = await plain.fill("Hello")
+    equal(plain.returns.last?.holdsTyping, false, "只填入时不碰其他按键")
+  }
+
+  private func autoOpening() async {
+    func plain(_ s: String) -> Unicode.Scalar? { s.unicodeScalars.first }
+    func down(_ f: inout TypingFilter, _ key: Int64, _ c: String, _ flags: CGEventFlags = []) -> TypingFilter.Verdict {
+      f.verdict(key: key, character: plain(c), flags: flags, isDown: true, isRepeat: false)
+    }
+    var f = TypingFilter()
+    equal(down(&f, 45, "n"), .pass, "没开时打字照常放行")
+    f = TypingFilter()
+    f.isArmed = true
+    equal(down(&f, 123, "\u{F702}"), .pass, "方向键不会叫出浮条")
+    equal(down(&f, 49, " "), .pass, "空格不会叫出浮条")
+    equal(down(&f, 0, "a", .maskCommand), .pass, "⌘A 放行")
+    equal(down(&f, 3, "f", .maskCommand), .search, "⌘F 是要搜索")
+    equal(down(&f, 45, "n"), .start, "第一个字母叫出浮条")
+    equal(down(&f, 34, "i"), .hold, "接着打的也存下")
+    equal(f.verdict(key: 45, character: plain("n"), flags: [], isDown: false, isRepeat: false), .hold, "抬起跟着存")
+    equal(down(&f, 36, "\r"), .swallow, "浮条还没出来时的回车吃掉")
+    equal(down(&f, 48, "\t", .maskCommand), .pass, "随时能用 ⌘Tab 切走")
+    f.stopHolding()
+    equal(down(&f, 4, "h"), .pass, "放开后不再接管，等重新准备好")
+
+    var g = TypingFilter()
+    equal(down(&g, 36, "\r"), .returned, "单独按回车")
+    _ = down(&g, 45, "n")
+    equal(down(&g, 36, "\r"), .pass, "打着拼音按回车是上屏")
+    equal(down(&g, 36, "\r"), .returned, "再按才是发送")
+    _ = down(&g, 45, "n"); _ = down(&g, 49, " ")
+    equal(down(&g, 36, "\r"), .returned, "空格选词后回车")
+    equal(down(&g, 36, "\r", .maskShift), .pass, "⇧↩ 换行不算")
+    _ = down(&g, 45, "n")
+    equal(down(&g, 53, "\u{1B}"), .escaped, "esc 退出搜索")
+    equal(down(&g, 36, "\r"), .returned, "esc 取消拼音后，回车是单独的")
+
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)!
+    let copy = TypingTap.marked(event)
+    equal(copy?.getIntegerValueField(.eventSourceUserData), Stroke.mark, "补打的按键带着标记，不会又叫出一次浮条")
+    equal(copy?.getIntegerValueField(.keyboardEventKeycode), 45, "补打的还是同一个键")
+
+    equal(AutoOpener.allows(role: nil, subrole: nil), true, "微信什么都不说，当作在打字")
+    equal(AutoOpener.allows(role: "AXTextField", subrole: "AXSearchField"), false, "搜索框不打开")
+    equal(AutoOpener.allows(role: "AXTextField", subrole: "AXSecureTextField"), false, "密码框不打开")
+    equal(AutoOpener.allows(role: "AXTable", subrole: nil), false, "光标在列表里不打开")
+    equal(AutoOpener.allows(role: "AXTextArea", subrole: nil), true, "输入框打开")
+    let window = CGRect(x: 100, y: 100, width: 900, height: 700)
+    equal(AutoOpener.inWeChatSearch(CGPoint(x: 200, y: 770), window: window), true, "点在微信左上角的搜索框")
+    equal(AutoOpener.inWeChatSearch(CGPoint(x: 700, y: 150), window: window), false, "点在聊天输入框")
+  }
+
+  private func typingHold() async {
+    let now = ContinuousClock.now
+    var f = ReturnKeyFilter(releaseAt: now + .seconds(1), holdsTyping: true)
+    equal(f.verdict(key: 45, isDown: false, isRepeat: false, isShortcut: false, at: now), .pass, "之前就按着的键，抬起放行")
+    equal(f.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now), .hold, "打的字存下")
+    equal(f.verdict(key: 45, isDown: false, isRepeat: false, isShortcut: false, at: now), .hold, "它的抬起也存下")
+    equal(f.verdict(key: 36, isDown: true, isRepeat: false, isShortcut: false, at: now), .swallow, "连按的回车吃掉，不补打")
+    equal(f.verdict(key: 48, isDown: true, isRepeat: false, isShortcut: true, at: now), .pass, "⌘Tab 放行")
+    equal(f.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now + .seconds(2)), .pass, "到时间就放行")
+    var g = ReturnKeyFilter(releaseAt: now + .seconds(1))
+    equal(g.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now), .pass, "只填入时打字照常放行")
   }
 
   private func restores() async {
@@ -397,6 +514,10 @@ private final class Rig {
   var selected = false
   var latency: Duration = .milliseconds(20)
   var ignoresPaste = false
+  /// 有的用户把发送键改成了 ⌘↩，回车只换行。
+  var returnIsNewline = false
+  var alters: ((String) -> String)?
+  private(set) var sent: [String] = []
   var writeCopy: ((NSPasteboard) -> Void)?
   var onStroke: ((Stroke) -> Void)?
 
@@ -428,14 +549,15 @@ private final class Rig {
     self.text = text
     original = clipboard
     clipboard.write(to: pasteboard)
-    writeCopy = { [unowned self] in $0.clearContents(); $0.setString(self.text, forType: .string) }
+    // 像真软件一样，框是空的就什么也复制不到。
+    writeCopy = { [unowned self] in guard !self.text.isEmpty else { return }; $0.clearContents(); $0.setString(self.text, forType: .string) }
     let port = SystemPort(
       isTrusted: { [unowned self] in trusted }, frontmostPID: { [unowned self] in front },
       hasOwnKeyWindow: { [unowned self] in barHasKeyboard }, heldModifiers: { [unowned self] in modifiers },
       activate: { [unowned self] in activated.append($0); front = $0 }, press: { [unowned self] in press($0, $1) },
-      blockReturns: { [unowned self] _ in
+      blockReturns: { [unowned self] _, holds in
         guard canBlock else { return nil }
-        returns.append(FakeReturns())
+        returns.append(FakeReturns(holdsTyping: holds))
         return returns.last
       })
     bridge = SystemFieldBridge(pasteboard: pasteboard, port: port, accessBehavior: { [unowned self] in behavior })
@@ -445,10 +567,10 @@ private final class Rig {
 
   var clipboard: ClipboardSnapshot? { ClipboardSnapshot.take(from: pasteboard) }
 
-  func fill(_ text: String, replacingAll: Bool = false) async -> (FillResult, Int) {
+  func fill(_ text: String, replacingAll: Bool = false, sending: Bool = false) async -> (FillResult, Int) {
     started = .now
     let start = started
-    let result = await bridge.fill(text, into: target, replacingAll: replacingAll)
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, sending: sending)
     let ms = start.duration(to: .now).ms
     await idle()
     return (result, ms)
@@ -480,10 +602,13 @@ private final class Rig {
     switch stroke {
     case .selectAll: selected = true
     case .moveRight: selected = false
+    case .send:
+      if returnIsNewline { text += "\n" } else { sent.append(text); text = "" }
     case .copy: writeCopy?(pasteboard)
     case .paste:
       guard !ignoresPaste, let new = pasteboard.string(forType: .string) else { return }
       text = selected ? new : text + new
+      if let alters { text = alters(text) }
       selected = false
     }
   }
@@ -492,7 +617,11 @@ private final class Rig {
 private final class FakeReturns: ReturnBlocking {
   private(set) var calls: [Duration] = []
   var released: Duration? { calls.last }
+  let holdsTyping: Bool
+  private(set) var replays = 0
+  init(holdsTyping: Bool) { self.holdsTyping = holdsTyping }
   func release(after: Duration) { calls.append(after) }
+  func replay() { replays += 1 }
 }
 
 func sleep(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }

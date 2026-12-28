@@ -14,12 +14,14 @@ public final class BarSession {
   public enum PrimaryAction: Equatable, Sendable { case close, fill, waiting, retry, copyByReturn, copyByClick, copyPending }
 
   public struct Timing: Sendable {
-    public var debounce: Duration = .milliseconds(250)
+    /// 本机翻译一句约 50 毫秒，只需等输入法把一个词上完屏。
+    public var debounce: Duration = .milliseconds(60)
     public var translationTimeout: Duration = .seconds(8)
     public var copiedNotice: Duration = .milliseconds(1500)
     /// 用回车复制时浮条还占着键盘，早点让出来，用户才能按 ⌘V。不能立刻让：连按的第二下回车会落进聊天框。
     public var copiedNoticeWithKeyboard: Duration = .milliseconds(700)
     public var undeliveredNotice: Duration = .seconds(8)
+    public var notSentNotice: Duration = .seconds(4)
     public init() {}
   }
 
@@ -40,6 +42,11 @@ public final class BarSession {
   /// 译文还没更新完就点了复制，等更新完再复制。
   public private(set) var copyWhenReady = false
   public private(set) var language: TargetLanguage
+  /// 用户一打字就自动出来的，不是按快捷键叫出来的。
+  public private(set) var openedAutomatically = false
+  public let autoOpen = AutoOpenGate()
+  /// 在聊天软件里按回车直接发送。关着时只填入。
+  public var sendsByReturn = false
 
   @ObservationIgnored public weak var presenter: BarPresenter?
   @ObservationIgnored public var onLanguageChange: ((TargetLanguage) -> Void)?
@@ -68,6 +75,11 @@ public final class BarSession {
   public var isFresh: Bool { !original.isEmpty && translationSource == original && !translation.isEmpty }
   public var canRestoreLast: Bool { last != nil && original.isEmpty && !isComposing }
 
+  /// 现在按回车会不会发送，界面据此写按键提示。
+  public var returnSends: Bool {
+    sendsByReturn && target?.bundleID.map(ChatApps.bundleIDs.contains) == true && bridge.canFill
+  }
+
   public var primaryAction: PrimaryAction {
     switch phase {
     case .waitingToFill: return .waiting
@@ -93,9 +105,17 @@ public final class BarSession {
     }
   }
 
+  /// 用户在指定的软件里开始打字。
+  public func openAutomatically() {
+    guard phase == .closed else { return }
+    open()
+    openedAutomatically = true
+  }
+
   private func open() {
     reset()
     target = bridge.frontmostTarget()
+    autoOpen.resume(target?.bundleID)
     phase = .editing
     presenter?.show(near: target)
   }
@@ -105,6 +125,7 @@ public final class BarSession {
     keepOpen()
     guard !replacingAll, !copyOnly else { presenter?.show(near: target); return }
     target = bridge.frontmostTarget() ?? target
+    autoOpen.resume(target?.bundleID)
     phase = .editing
     notice = nil
     presenter?.show(near: target)
@@ -277,21 +298,26 @@ public final class BarSession {
 
   func fill() async {
     guard phase == .editing || phase == .waitingToFill, isFresh else { return }
+    await deliver(translation)
+  }
+
+  /// untranslated 为 true 时填的是原文：用户说这句不译。
+  private func deliver(_ text: String, untranslated: Bool = false) async {
     waitTask?.cancel()
+    let entry = Entry(original: original, translation: isFresh ? translation : ""), what = untranslated ? "原文" : "译文"
     guard let target else {
-      bridge.copy(translation)
-      last = Entry(original: original, translation: translation)
+      bridge.copy(text)
+      last = entry
       phase = .detached
-      notice = Notice("没找到要填入的窗口，译文已复制")
+      notice = Notice("没找到要填入的窗口，\(what)已复制")
       closeLater(after: timing.undeliveredNotice)
       return
     }
     let turn = generation
-    let entry = Entry(original: original, translation: translation)
     phase = .filling
     last = entry
     guard bridge.canFill else {
-      bridge.copy(entry.translation)
+      bridge.copy(text)
       notice = Self.copiedNeedsPermission
       // 没权限就拦不了回车。先占着键盘等一会儿，连按的第二下才不会落进聊天框把草稿发出去。
       try? await Task.sleep(for: timing.copiedNoticeWithKeyboard)
@@ -300,32 +326,59 @@ public final class BarSession {
       leaveForManualPaste()
       return
     }
+    let sending = returnSends && !untranslated
     presenter?.hide()
-    let result = await bridge.fill(entry.translation, into: target, replacingAll: replacingAll)
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, sending: sending)
     guard turn == generation else { return }
-    if result == .filled { finish(); return }
-    bridge.copy(entry.translation)
+    switch result {
+    case .sent: finish(); return
+    case .filled:
+      finish()
+      if untranslated { showPaused(near: target) } else { autoOpen.didFill(target.bundleID) }
+      return
+    case .filledNotSent:
+      autoOpen.didFill(target.bundleID)
+      notice = Notice("已填入，没替你发送。看一眼输入框，再自己发出去")
+      leaveForManualPaste(for: timing.notSentNotice)
+      return
+    default: break
+    }
+    bridge.copy(text)
     if result == .notConsumed {
       phase = .editing
-      notice = Notice("可能没填进去。看一眼输入框，没有再按 ↩。译文已复制", isError: true)
+      notice = Notice("可能没填进去。看一眼输入框，没有再按 ↩。\(what)已复制", isError: true)
       presenter?.show(near: target)
       return
     }
     notice = result == .needsPermission
-      ? Self.copiedNeedsPermission : Notice("窗口变了，没有填入。译文已复制，可按 ⌘V 粘贴")
+      ? Self.copiedNeedsPermission : Notice("窗口变了，没有填入。\(what)已复制，可按 ⌘V 粘贴")
     leaveForManualPaste()
   }
 
   /// 接下来要用户自己粘贴，所以键盘留在原来的软件里。
-  private func leaveForManualPaste() {
+  private func leaveForManualPaste(for delay: Duration? = nil) {
     phase = .detached
     presenter?.show(near: target, takingKeyboard: false)
-    closeLater(after: timing.undeliveredNotice)
+    closeLater(after: delay ?? timing.undeliveredNotice)
   }
 
   public func escapePressed() {
     if phase == .waitingToFill { cancelWaiting(); return }
+    guard openedAutomatically, phase == .editing, let target else { close(); return }
+    // 自动出来的浮条按 esc，意思是“这里先不译”。已经打的字原样还给输入框，不能让用户重打。
+    autoOpen.pause(target.bundleID)
+    if !isBlank, !replacingAll { Task { await deliver(original, untranslated: true) }; return }
     close()
+    showPaused(near: target)
+  }
+
+  /// 不说一声，用户会以为自动打开坏了。键盘留在原来的软件里，提示一会儿就收。
+  private func showPaused(near target: Target) {
+    self.target = target
+    phase = .detached
+    notice = Notice("这里先不自动翻译。要用时按快捷键")
+    presenter?.show(near: target, takingKeyboard: false)
+    closeLater(after: timing.copiedNotice)
   }
 
   /// 关闭浮条。原文和译文留在内存里，下次按 ↑ 找回。
@@ -417,7 +470,7 @@ public final class BarSession {
     debounceTask = nil; translateTask = nil; waitTask = nil; closeTask = nil
     original = ""; originalRevision += 1; isComposing = false; hasKeyboard = false
     translation = ""; translationSource = ""; translationFailed = false
-    notice = nil; target = nil; replacingAll = false; copyOnly = false
+    notice = nil; target = nil; replacingAll = false; copyOnly = false; openedAutomatically = false
   }
 
   private static let nothingFound = Notice("没取到文字。先点一下输入框再试")

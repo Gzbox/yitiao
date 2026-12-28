@@ -6,6 +6,7 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
+  private var autoOpen: NSMenuItem?, sends: NSMenuItem?, resume: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
   private let openSettings: () -> Void
@@ -17,6 +18,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     item.button?.setAccessibilityLabel("译条")
     item.button?.toolTip = "译条"
     item.menu = makeMenu()
+    observe()
+  }
+
+  /// 自动打开在当前软件里暂停时，图标变淡，看一眼就知道。
+  private func observe() {
+    withObservationTracking { item.button?.appearsDisabled = session.autoOpen.isPausedHere } onChange: { [weak self] in
+      Task { @MainActor in self?.observe() }
+    }
   }
 
   /// 和程序 logo 用同一个“译”字，用户才认得出来。
@@ -43,7 +52,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     menu.delegate = self
     let open = add("打开浮条", #selector(openBarChosen), to: menu)
     open.setShortcut(for: .openBar)
+    resume = add("恢复自动打开", #selector(resumeChosen), to: menu)
     menu.addItem(.separator())
+    autoOpen = add("开始打字时自动打开", #selector(autoOpenChosen), to: menu)
+    sends = add("按回车直接发送", #selector(sendsChosen), to: menu)
     menu.addItem(languages)
     languages.submenu = NSMenu()
     for (index, language) in TargetLanguage.all.enumerated() {
@@ -65,6 +77,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
   func menuWillOpen(_ menu: NSMenu) {
     // 菜单开着时快捷键交给菜单项处理，否则可能触发两次，变成“带入”。
     KeyboardShortcuts.disable(.openBar)
+    resume?.isHidden = !session.autoOpen.isPausedHere
+    autoOpen?.state = session.autoOpen.isOn ? .on : .off
+    sends?.state = session.sendsByReturn ? .on : .off
     languages.title = "译成\(session.language.name)"
     for (item, language) in zip(languages.submenu?.items ?? [], TargetLanguage.all) {
       item.state = language == session.language ? .on : .off
@@ -75,6 +90,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
   // 等菜单完全收起再动，键盘这时才回到用户原来的软件。
   @objc private func openBarChosen() { DispatchQueue.main.async { self.openBar() } }
+  @objc private func resumeChosen() { session.autoOpen.resume(session.autoOpen.currentApp) }
+  @objc private func autoOpenChosen() {
+    session.autoOpen.isOn.toggle()
+    Preferences.autoOpen = session.autoOpen.isOn
+  }
+  @objc private func sendsChosen() {
+    session.sendsByReturn.toggle()
+    Preferences.sendsByReturn = session.sendsByReturn
+  }
   @objc private func settingsChosen() { openSettings() }
   @objc private func languageChosen(_ sender: NSMenuItem) { session.setLanguage(TargetLanguage.all[sender.tag]) }
 }

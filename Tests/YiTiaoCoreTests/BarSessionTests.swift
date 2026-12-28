@@ -10,13 +10,14 @@ final class FakeBridge: FieldBridge {
   var copied: [String] = []
   var collapsed = 0
   var fillDelay: Duration = .zero
+  var sends: [Bool] = []
   var canFill = true
   func frontmostTarget() -> Target? { front }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   var onCollapse: (() -> Void)?
   func collapseSelection(in target: Target) async { onCollapse?(); collapsed += 1 }
-  func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult {
-    fills.append((text, target.pid, replacingAll))
+  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult {
+    fills.append((text, target.pid, replacingAll)); sends.append(sending)
     if fillDelay > .zero { try? await Task.sleep(for: fillDelay) }
     return fillResult
   }
@@ -54,7 +55,7 @@ struct Rig {
   let session: BarSession, bar: FakePresenter
   init(timeout: Duration = .seconds(5)) {
     var t = BarSession.Timing()
-    t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80)
+    t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80); t.notSentNotice = .milliseconds(80)
     session = BarSession(bridge: bridge, translator: translator, timing: t)
     bar = FakePresenter(session); session.presenter = bar
   }
@@ -375,5 +376,73 @@ struct Rig {
   @Test func 带入时切走_不抢键盘() async {
     let r = Rig(); r.bridge.bringInResult = .targetChanged; r.session.hotkeyPressed(); r.session.hotkeyPressed()
     await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible); #expect(!r.session.hasKeyboard)
+  }
+
+  // MARK: 开始打字时自动打开
+
+  static let wechat = Target(pid: 7, bundleID: "com.tencent.xinWeChat", name: "微信", windowFrame: nil)
+  func autoRig() -> Rig {
+    let r = Rig(); r.bridge.front = Self.wechat
+    r.session.autoOpen.apps = ["com.tencent.xinWeChat"]; r.session.autoOpen.isOn = true
+    return r
+  }
+
+  @Test func 自动打开_按esc_原文放回输入框并暂停() async {
+    let r = autoRig(); let gate = r.session.autoOpen; #expect(gate.isArmed("com.tencent.xinWeChat"))
+    r.session.openAutomatically(); r.session.textChanged("晚上吃啥", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.sendsByReturn = true; r.session.escapePressed()
+    await r.until("提示") { r.session.notice != nil }
+    #expect(r.bridge.fills.map(\.text) == ["晚上吃啥"]); #expect(r.bridge.sends == [false]); #expect(!r.session.hasKeyboard)
+    #expect(gate.isPaused("com.tencent.xinWeChat")); #expect(!gate.isArmed("com.tencent.xinWeChat"))
+    await r.until("提示收起") { r.session.phase == .closed }
+    r.session.hotkeyPressed(); #expect(gate.isArmed("com.tencent.xinWeChat"))
+  }
+
+  @Test func 自动打开后没打字按esc_只暂停不填() async {
+    let r = autoRig(); r.session.openAutomatically(); r.session.escapePressed(); await r.pause(30)
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.autoOpen.isPaused("com.tencent.xinWeChat"))
+  }
+
+  @Test func 按快捷键打开的_esc只是关闭() async {
+    let r = autoRig(); await r.openAndType("你好"); r.session.escapePressed(); await r.pause(30)
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.autoOpen.isArmed("com.tencent.xinWeChat")); #expect(r.session.phase == .closed)
+  }
+
+  @Test func 填入后改译文不弹出_发出后才恢复() async {
+    let r = autoRig(); let gate = r.session.autoOpen, id = "com.tencent.xinWeChat"
+    r.session.openAutomatically(); r.session.textChanged("你好", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(!gate.isArmed(id)); gate.returnPressed(id); #expect(gate.isArmed(id))
+  }
+
+  @Test func 自动打开只管选中的软件_搜索时不打开() {
+    let gate = AutoOpenGate(); gate.apps = ["a"]; #expect(!gate.isArmed("a"))
+    gate.isOn = true; #expect(gate.isArmed("a")); #expect(!gate.isArmed("b")); #expect(!gate.isArmed(nil))
+    gate.searchStarted(); #expect(!gate.isArmed("a")); gate.clicked(inSearch: false); #expect(gate.isArmed("a"))
+    gate.clicked(inSearch: true); #expect(!gate.isArmed("a")); gate.leftApp("a"); #expect(gate.isArmed("a"))
+    gate.pause("a"); gate.leftApp("a"); gate.returnPressed("a"); #expect(!gate.isArmed("a"))
+    gate.resume("a"); #expect(gate.isArmed("a")); gate.pause("a"); gate.isOn = false; gate.isOn = true; #expect(gate.isArmed("a"))
+  }
+
+  // MARK: 按回车直接发送
+
+  @Test func 默认只填入_打开开关才发送() async {
+    let r = autoRig(); await r.openAndType("你好"); #expect(!r.session.returnSends); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }
+    r.session.sendsByReturn = true; r.bridge.fillResult = .sent; await r.openAndType("再见"); #expect(r.session.returnSends)
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.sends == [false, true]); #expect(r.session.autoOpen.isArmed("com.tencent.xinWeChat"))
+  }
+
+  @Test func 不是聊天软件_开着开关也不发送() async {
+    let r = Rig(); r.session.sendsByReturn = true; await r.openAndType("你好"); #expect(!r.session.returnSends)
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.sends == [false])
+  }
+
+  @Test func 核对不上没发送_说明并把键盘留给聊天框() async {
+    let r = autoRig(); r.session.sendsByReturn = true; r.bridge.fillResult = .filledNotSent
+    await r.openAndType("你好"); r.session.returnPressed(); await r.until("提示") { r.session.notice != nil }
+    #expect(r.session.phase == .detached); #expect(!r.session.hasKeyboard); #expect(!r.session.autoOpen.isArmed("com.tencent.xinWeChat"))
+    await r.until("提示收起") { r.session.phase == .closed }
   }
 }

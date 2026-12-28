@@ -10,7 +10,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { Target(pid: 1, bundleID: app, name: "测试", windowFrame: nil) }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) {}
   func openPermissionSettings() {}
 }
@@ -73,3 +73,11 @@ s = fresh(); s.textChanged(full, composing: false); await settle(); s.keyboardLo
 let huge = String(repeating: "这一段特别长，用来看超出最大高度时能不能滚动。", count: 14)
 translator.answers[huge] = String(repeating: "This paragraph is very long and is used to check scrolling past the maximum height. ", count: 14)
 s = fresh(); s.textChanged(huge, composing: false); await settle(); save("13-超长滚动", s)
+bridge.app = "com.tencent.xinWeChat"
+func auto() -> BarSession {
+  let s = fresh(); s.close(); s.autoOpen.apps = [bridge.app]; s.autoOpen.isOn = true; s.openAutomatically(); return s
+}
+s = auto(); s.textChanged(full, composing: false); await settle(); save("14-自动打开", s)
+s = auto(); s.sendsByReturn = true; s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
+s = auto(); s.escapePressed(); save("16-自动打开已暂停", s)
+s = fresh(); s.sendsByReturn = true; bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)

@@ -4,7 +4,22 @@ import KeyboardShortcuts
 import Observation
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 import YiTiaoCore
+
+/// 软件的名字和图标。卸载了的只剩标识。
+struct AppInfo: Identifiable {
+  let id: String
+  let name: String
+  let icon: NSImage
+
+  init(_ id: String) {
+    self.id = id
+    let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+    name = url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
+    icon = url.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSWorkspace.shared.icon(for: .application)
+  }
+}
 
 @Observable
 final class SettingsModel {
@@ -34,6 +49,46 @@ final class SettingsModel {
       session.setLanguage(newValue)
       if isLive { readiness.languagePack = nil }
     }
+  }
+
+  var autoOpens: Bool {
+    get { session.autoOpen.isOn }
+    set { session.autoOpen.isOn = newValue; if isLive { Preferences.autoOpen = newValue } }
+  }
+
+  var sendsByReturn: Bool {
+    get { session.sendsByReturn }
+    set { session.sendsByReturn = newValue; if isLive { Preferences.sendsByReturn = newValue } }
+  }
+
+  var autoOpenApps: [AppInfo] { session.autoOpen.apps.map(AppInfo.init) }
+
+  func addApp(_ id: String?) {
+    guard let id, !session.autoOpen.apps.contains(id) else { return }
+    session.autoOpen.apps.append(id)
+    if isLive { Preferences.autoOpenApps = session.autoOpen.apps }
+  }
+
+  func removeApp(_ id: String) {
+    session.autoOpen.apps.removeAll { $0 == id }
+    if isLive { Preferences.autoOpenApps = session.autoOpen.apps }
+  }
+
+  /// 正开着、还没加进来的软件，多半就是用户想加的。
+  var suggestedApps: [AppInfo] {
+    let added = Set(session.autoOpen.apps + [Bundle.main.bundleIdentifier ?? ""])
+    return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+      .compactMap(\.bundleIdentifier).filter { !added.contains($0) }.map(AppInfo.init)
+      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+
+  func chooseApp() {
+    let panel = NSOpenPanel()
+    panel.directoryURL = URL(filePath: "/Applications")
+    panel.allowedContentTypes = [.application]
+    panel.prompt = "添加"
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    addApp(Bundle(url: url)?.bundleIdentifier)
   }
 
   var opensAtLogin: Bool {
@@ -87,6 +142,7 @@ struct SettingsView: View {
   var body: some View {
     Form {
       Section { usage }
+      autoOpenSection
       Section {
         LabeledContent("快捷键") {
           KeyboardShortcuts.Recorder(for: .openBar) { shortcut = $0 }
@@ -97,6 +153,10 @@ struct SettingsView: View {
         }
         Picker("译成", selection: $model.language) {
           ForEach(TargetLanguage.all) { Text($0.name).tag($0) }
+        }
+        Toggle(isOn: $model.sendsByReturn) {
+          Text("按回车直接发送")
+          Text("只在微信这类聊天软件里有效。发送前会核对输入框里只有这句译文，对不上就只填入。")
         }
         Toggle("登录时自动启动", isOn: $model.opensAtLogin)
         if model.readiness.loginItem == .requiresApproval {
@@ -124,10 +184,39 @@ struct SettingsView: View {
     .task(id: model.language) { await model.keepRefreshing() }
   }
 
+  private var autoOpenSection: some View {
+    Section {
+      Toggle(isOn: $model.autoOpens) {
+        Text("开始打字时自动打开")
+        Text("在下面的软件里一打字，浮条就出来。这句不想译就按 esc，字会放回输入框，之后按快捷键恢复。")
+      }
+      if model.autoOpens {
+        ForEach(model.autoOpenApps) { app in
+          HStack {
+            Image(nsImage: app.icon).resizable().frame(width: 20, height: 20)
+            Text(app.name)
+            Spacer()
+            Button("移除", systemImage: "minus.circle") { model.removeApp(app.id) }
+              .labelStyle(.iconOnly).buttonStyle(.borderless).help("移除\(app.name)")
+          }
+        }
+        Menu("添加软件…") {
+          ForEach(model.suggestedApps) { app in Button(app.name) { model.addApp(app.id) } }
+          Divider()
+          Button("从“应用程序”里选…") { model.chooseApp() }
+        }
+        .fixedSize()
+        if !model.readiness.accessibility {
+          Text("要先允许下面的“填入译文”，自动打开才有效。").font(.callout).foregroundStyle(.orange)
+        }
+      }
+    }
+  }
+
   private var usage: some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(headline).font(.headline)
-      Text("只填入，不会替你发送。框里已经打好字时，连按两次快捷键可以整段翻译。")
+      Text((model.sendsByReturn ? "" : "只填入，不会替你发送。") + "框里已经打好字时，连按两次快捷键可以整段翻译。")
         .foregroundStyle(.secondary)
     }
     .fixedSize(horizontal: false, vertical: true)
@@ -135,7 +224,11 @@ struct SettingsView: View {
 
   private var headline: String {
     guard let shortcut else { return "先在下面设一个快捷键，之后在任何输入框里按它就能用。" }
-    return "点一下要打字的输入框，按 \(shortcut.description)，打中文，再按回车填入译文。"
+    let verb = model.sendsByReturn ? "发送" : "填入"
+    if model.autoOpens, !model.autoOpenApps.isEmpty {
+      return "在\(model.autoOpenApps.map(\.name).joined(separator: "、"))里直接打中文，再按回车\(verb)译文。别处先按 \(shortcut.description)。"
+    }
+    return "点一下要打字的输入框，按 \(shortcut.description)，打中文，再按回车\(verb)译文。"
   }
 
   private var accessibilityRow: some View {

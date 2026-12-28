@@ -45,7 +45,7 @@ final class BarView: NSView {
   private let noticeLabel = NSTextField(wrappingLabelWithString: "")
   private let noticeButton = ClickButton(title: "", target: nil, action: nil)
   private let progressLabel = BarView.hint("更新中")
-  private let waitingLabel = BarView.hint("翻完就填入…")
+  private let waitingLabel = BarView.hint("")
   private let languageMenu = LanguageMenu(frame: .zero, pullsDown: false)
   private let restoreLabel = BarView.hint("↑ 找回上一条", spoken: "按上箭头找回上一条")
   private let actionLabel = BarView.hint("")
@@ -154,7 +154,7 @@ final class BarView: NSView {
       input.load(session.original)
       revealsCaret = true
     }
-    input.placeholder = "输入中文，或再按一次快捷键带入已打好的"
+    input.placeholder = session.phase == .detached ? "" : "输入中文，或再按一次快捷键带入已打好的"
     renderTranslation()
     renderActions()
     arrange()
@@ -185,6 +185,7 @@ final class BarView: NSView {
 
     languageMenu.isHidden = waiting
     waitingLabel.isHidden = !waiting
+    waitingLabel.stringValue = session.returnSends ? "翻完就发送…" : "翻完就填入…"
     if let index = TargetLanguage.all.firstIndex(of: session.language) {
       languageMenu.selectItem(at: index)
     }
@@ -225,9 +226,12 @@ final class BarView: NSView {
 
   private func renderActions() {
     let action = session.primaryAction
+    // 自动出来的浮条，esc 是“这里先不译”，不只是关掉。
+    let skip = session.openedAutomatically ? "esc 不译   " : ""
+    let verb = session.returnSends ? "发送" : "填入"
     let (text, spoken) = switch action {
-    case .close: ("esc 关闭", "按 esc 关闭")
-    case .fill: ("↩ 填入", "按回车填入")
+    case .close: session.openedAutomatically ? ("esc 先不译", "按 esc 暂停自动打开") : ("esc 关闭", "按 esc 关闭")
+    case .fill: ("\(skip)↩ \(verb)", "按回车\(verb)" + (skip.isEmpty ? "" : "，按 esc 把原文放回输入框"))
     case .waiting: ("esc 取消", "按 esc 取消填入")
     case .retry: ("↩ 重试", "按回车重试")
     case .copyByReturn: ("↩ 复制译文", "按回车复制译文")
@@ -238,7 +242,7 @@ final class BarView: NSView {
     actionLabel.setAccessibilityLabel(spoken)
     actionLabel.isHidden = action == .copyByClick
     actionLabel.textColor = action == .copyByReturn && isBlank ? .tertiaryLabelColor : .secondaryLabelColor
-    copyButton.isHidden = action != .copyByClick
+    copyButton.isHidden = action != .copyByClick || isBlank
     copyButton.isEnabled = !isBlank
     // 键盘不在浮条上时 esc 不起作用，要留一个能用鼠标点的出口。
     closeButton.isHidden = session.hasKeyboard || session.phase == .closed

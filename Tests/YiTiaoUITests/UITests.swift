@@ -13,7 +13,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { target }
   func bringIn(from target: Target) async -> BringInResult { .nothing }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) { copied.append(text) }
   func openPermissionSettings() {}
 }

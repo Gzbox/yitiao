@@ -1,0 +1,189 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+
+/// 判断一个按键该放行、该叫出浮条，还是先存着。
+nonisolated package struct TypingFilter: Sendable {
+  package enum Verdict: Equatable, Sendable { case pass, start, hold, swallow, returned, search, escaped }
+
+  /// 现在打字该不该叫出浮条。
+  package var isArmed = false
+  package private(set) var isHolding = false
+  private var guess = PinyinGuess()
+  /// 按下已存起来、还没抬起的键，抬起要跟着存。
+  private var typed: Set<Int64> = []
+
+  package init() {}
+
+  package mutating func verdict(
+    key: Int64, character: Unicode.Scalar?, flags: CGEventFlags, isDown: Bool, isRepeat: Bool
+  ) -> Verdict {
+    let isShortcut = !flags.isDisjoint(with: [.maskCommand, .maskControl])
+    if isHolding {
+      if !isDown { return typed.remove(key) != nil ? .hold : .pass }
+      if isShortcut { return .pass }
+      // 浮条还没出来就按回车，补打过去会把没看过的内容填进去。
+      if ReturnKeyFilter.keys.contains(key) { return .swallow }
+      typed.insert(key)
+      return .hold
+    }
+    guard isDown else { typed.remove(key); return .pass }
+    if flags.contains(.maskCommand), character == "f" { return .search }
+    let isPlain = flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
+    if isArmed, isPlain, !isRepeat, let character, ("!"..."~").contains(character) {
+      isHolding = true
+      isArmed = false
+      typed = [key]
+      return .start
+    }
+    if key == 53 { _ = guess.pressed(key: key, character: character, isModified: false); return .escaped }
+    let isReturn = guess.pressed(key: key, character: character, isModified: !isPlain || flags.contains(.maskShift))
+    return isReturn ? .returned : .pass
+  }
+
+  package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
+}
+
+/// 聊天软件不告诉我们有没有未选定的拼音，只能从按键推断：打过字母、还没按空格或数字选词，就当是在打拼音。
+nonisolated package struct PinyinGuess: Sendable {
+  private var isTyping = false
+  package init() {}
+
+  /// 返回 true 表示这是单独的一下回车，不是在给拼音上屏。
+  package mutating func pressed(key: Int64, character: Unicode.Scalar?, isModified: Bool) -> Bool {
+    if ReturnKeyFilter.keys.contains(key) {
+      defer { isTyping = false }
+      return !isTyping && !isModified
+    }
+    if isModified { return false }
+    // esc、空格。
+    if key == 53 || key == 49 { isTyping = false; return false }
+    if let character {
+      if ("a"..."z").contains(character) { isTyping = true } else if ("1"..."9").contains(character) { isTyping = false }
+    }
+    return false
+  }
+}
+
+/// 用户在指定软件里开始打字时，先把字存下，等浮条拿到键盘再按原顺序补打进去。
+/// 只在指定软件位于最前时才开着；按键只在内存里过一下，不记录。跑在自己的线程上，主线程忙时也不拖慢打字。
+nonisolated package final class TypingTap: @unchecked Sendable {
+  package enum Event: Sendable { case started, returned, search, escaped }
+  private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var stopped = false; var revived = 0 }
+  private struct Batch: @unchecked Sendable { let events: [CGEvent] }
+
+  private let state = Mutex(State())
+  private let holdLimit: Duration
+  private let onEvent: @MainActor @Sendable (Event) -> Void
+  /// 只在 init 里、线程启动之前写一次。
+  private var tap: CFMachPort?
+
+  /// 主线程卡住时最多存这么久，然后原样放出去，字不会丢。
+  package init?(holdLimit: Duration = .seconds(1), onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
+    self.holdLimit = holdLimit
+    self.onEvent = onEvent
+    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
+    tap = CGEvent.tapCreate(
+      tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
+      callback: { _, type, event, info in
+        let pass = Unmanaged.passUnretained(event)
+        guard let info else { return pass }
+        return Unmanaged<TypingTap>.fromOpaque(info).takeUnretainedValue().handle(type, event) ? nil : pass
+      },
+      userInfo: Unmanaged.passUnretained(self).toOpaque())
+    guard tap != nil else { return nil }
+    // 线程持有 self 直到监听拆除，所以上面传不增加引用的指针是安全的。
+    let thread = Thread { self.run() }
+    thread.name = "留意打字"
+    thread.qualityOfService = .userInteractive
+    thread.start()
+  }
+
+  package func arm(_ on: Bool) { state.withLock { $0.filter.isArmed = on && !$0.stopped } }
+
+  /// 把存着的字按原顺序打出去，落到此刻有键盘的地方。
+  package func release() {
+    while true {
+      // 补打期间用户还在打的字接着存，直到一个不剩才放开，先后顺序才不会乱。
+      let batch = state.withLock { s in
+        let batch = Batch(events: s.held)
+        s.held = []
+        if batch.events.isEmpty { s.filter.stopHolding() }
+        return batch
+      }
+      if batch.events.isEmpty { return }
+      for event in batch.events { event.post(tap: .cgSessionEventTap) }
+    }
+  }
+
+  package func stop() {
+    // 先不再接管，再放字：拆除前还有一小段时间，那时打的字不能再存下来。
+    state.withLock { $0.filter.isArmed = false; $0.stopped = true }
+    release()
+  }
+
+  /// 补打的副本带着标记，再经过这里时要放行。
+  package static func marked(_ event: CGEvent) -> CGEvent? {
+    guard let copy = event.copy() else { return nil }
+    copy.setIntegerValueField(.eventSourceUserData, value: Stroke.mark)
+    return copy
+  }
+
+  private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      let retry = state.withLock { s in s.revived += 1; return s.revived <= 20 && !s.stopped }
+      if retry, let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+      return false
+    }
+    guard type == .keyDown || type == .keyUp, event.getIntegerValueField(.eventSourceUserData) != Stroke.mark else { return false }
+    let key = event.getIntegerValueField(.keyboardEventKeycode), flags = event.flags
+    let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    let character = Self.character(of: event), isDown = type == .keyDown
+    let copy = Batch(events: Self.marked(event).map { [$0] } ?? [])
+    let (verdict, hold) = state.withLock { s in
+      let verdict = s.filter.verdict(key: key, character: character, flags: flags, isDown: isDown, isRepeat: isRepeat)
+      if verdict == .start { s.hold += 1 }
+      if verdict == .start || verdict == .hold { s.held += copy.events }
+      return (verdict, s.hold)
+    }
+    switch verdict {
+    case .pass: return false
+    case .hold, .swallow: return true
+    case .returned: tell(.returned); return false
+    case .search: tell(.search); return false
+    case .escaped: tell(.escaped); return false
+    case .start:
+      tell(.started)
+      let (seconds, atto) = holdLimit.components
+      DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { [weak self] in
+        guard let self, state.withLock({ $0.hold == hold && $0.filter.isHolding }) else { return }
+        release()
+      }
+      return true
+    }
+  }
+
+  private func tell(_ event: Event) {
+    let onEvent = onEvent
+    DispatchQueue.main.async { onEvent(event) }
+  }
+
+  private static func character(of event: CGEvent) -> Unicode.Scalar? {
+    var length = 0
+    var units = [UniChar](repeating: 0, count: 4)
+    event.keyboardGetUnicodeString(maxStringLength: 4, actualStringLength: &length, unicodeString: &units)
+    return String(utf16CodeUnits: units, count: length).unicodeScalars.first
+  }
+
+  private func run() {
+    guard let tap else { return }
+    // 监听一建好就生效，无论怎么退出都必须拆掉。
+    defer {
+      CGEvent.tapEnable(tap: tap, enable: false)
+      CFMachPortInvalidate(tap)
+    }
+    guard let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+    while !state.withLock({ $0.stopped }) { CFRunLoopRunInMode(.defaultMode, 0.25, true) }
+  }
+}

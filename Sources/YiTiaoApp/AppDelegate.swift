@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private lazy var session = BarSession(bridge: bridge, translator: translator, language: Preferences.language)
   /// session 只弱引用它，要在这里留住。
   private lazy var panel = BarPanelController(session: session)
+  private lazy var autoOpener = AutoOpener(session: session)
   private var statusMenu: StatusMenu?
   private let settingsWindow = WindowHost()
   private let downloadWindow = WindowHost()
@@ -25,17 +26,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     watchFrontmostApp()
 
     session.presenter = panel
+    session.sendsByReturn = Preferences.sendsByReturn
+    session.autoOpen.apps = Preferences.autoOpenApps
+    session.autoOpen.isOn = Preferences.autoOpen
     session.onLanguageChange = { Preferences.language = $0 }
     translator.onOfferDownload = { [weak self] in self?.showDownload(for: $0) }
     statusMenu = StatusMenu(
       session: session, openBar: { [weak self] in self?.openBar() },
       openSettings: { [weak self] in self?.showSettings() })
     KeyboardShortcuts.onKeyDown(for: .openBar) { [weak self] in self?.openBar() }
+    autoOpener.start()
 
     Task { await showSettingsIfNeeded() }
   }
 
-  func applicationWillTerminate(_ notification: Notification) { bridge.finish() }
+  func applicationWillTerminate(_ notification: Notification) {
+    autoOpener.stop()
+    bridge.finish()
+  }
 
   /// 已经在运行时又双击图标：多半是找不到入口，直接给设置窗口。
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
