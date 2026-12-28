@@ -492,6 +492,42 @@ struct Rig {
     gate.startedEnglish(); #expect(!gate.isArmed(id)); gate.inputModeChanged(); #expect(gate.isArmed(id))
   }
 
+  @Test func 输入法还没接上_收回来重打_不当成英文() async {
+    let r = autoRig(); var waits: [Duration] = [], handedBack = 0
+    r.session.onProbeRetry = { waits.append($0) }; r.session.onTypesEnglish = { handedBack += 1 }
+    r.session.openAutomatically(); r.session.textChanged("w", composing: false)
+    #expect(waits.count == 1); #expect(r.session.isProbing); #expect(r.session.original.isEmpty)
+    // 重打之前晚到的字母不算，也不重复触发。
+    r.session.textChanged("wo", composing: false); #expect(waits.count == 1)
+    let revision = r.session.originalRevision
+    r.session.retryProbe(); #expect(r.session.originalRevision == revision + 1); r.session.textChanged("", composing: true)
+    #expect(!r.session.isProbing); #expect(handedBack == 0); #expect(r.session.phase == .editing)
+  }
+
+  @Test func 头一个字母没进输入法_后面的进了_也要重打() async {
+    let r = autoRig(); var waits = 0; r.session.onProbeRetry = { _ in waits += 1 }
+    r.session.openAutomatically(); r.session.textChanged("w", composing: true); #expect(waits == 1); #expect(r.session.isProbing)
+  }
+
+  @Test func 重打几次都是英文_才还回去() async {
+    let r = autoRig(); var waits = 0, handedBack = 0
+    r.session.onProbeRetry = { _ in waits += 1 }; r.session.onTypesEnglish = { handedBack += 1 }
+    func typeRaw() { r.session.openAutomatically(); r.session.textChanged("s", composing: false); while r.session.isProbing { r.session.retryProbe(); r.session.textChanged("s", composing: false) } }
+    typeRaw(); #expect(waits == 4); #expect(handedBack == 1); #expect(r.session.phase == .closed)
+    // 输入法接上过以后，打英文只多等两次。
+    r.session.openAutomatically(); r.session.textChanged("", composing: true); r.session.close()
+    waits = 0; typeRaw(); #expect(waits == 2); #expect(handedBack == 2)
+  }
+
+  @Test func 误判成英文_下次就把浮条显示出来() async {
+    let r = autoRig(), gate = r.session.autoOpen; var handedBack = 0; r.session.onTypesEnglish = { handedBack += 1; gate.startedEnglish() }
+    r.session.openAutomatically(); r.session.textChanged("w", composing: false); #expect(handedBack == 1); #expect(!gate.isArmed(Self.wechat.bundleID))
+    gate.sawCandidates(); #expect(gate.isArmed(Self.wechat.bundleID))
+    r.session.openAutomatically(); r.session.textChanged("w", composing: false)
+    #expect(handedBack == 1); #expect(r.session.phase == .editing); #expect(!r.session.isProbing); #expect(r.session.original == "w")
+    r.session.close(); gate.inputModeChanged(); r.session.openAutomatically(); r.session.textChanged("w", composing: false); #expect(handedBack == 2)
+  }
+
   @Test func 没写完时打英文_草稿还在() async {
     let r = autoRig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
     r.session.openAutomatically(); #expect(r.session.original == "你好"); r.session.textChanged("你好s", composing: false)

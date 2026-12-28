@@ -161,12 +161,12 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   /// 浮条确认在打拼音了，之前打的不用再留。
   package func settle() { state.withLock { $0.isRecording = false; $0.recent = [] } }
 
-  /// 用户打的是英文：把给过浮条的字收回来，接着存，等键盘回到原来的软件再放。
-  package func reclaim() {
+  /// 把给过浮条的字收回来接着存，等着重新放。goingBack 表示要放回原来的软件，不会再收回。
+  package func reclaim(goingBack: Bool) {
     let hold = state.withLock { s in
       s.held = s.recent + s.held
       s.recent = []
-      s.isRecording = false
+      s.isRecording = !goingBack
       s.filter.holdAgain()
       s.hold += 1
       return s.hold

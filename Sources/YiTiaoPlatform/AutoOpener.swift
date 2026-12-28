@@ -33,6 +33,7 @@ public final class AutoOpener: NSObject {
       self, selector: #selector(inputSourceChanged),
       name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
     session.onTypesEnglish = { [weak self] in self?.handBack() }
+    session.onProbeRetry = { [weak self] in self?.retry(after: $0) }
     session.onFilled = { [weak self] in self?.tap?.filled() }
     observe()
   }
@@ -90,10 +91,21 @@ public final class AutoOpener: NSObject {
     }
   }
 
+  /// 字母没经过输入法：收回来，等输入法接上浮条再打一遍。
+  private func retry(after wait: Duration) {
+    guard let tap else { return }
+    tap.reclaim(goingBack: false)
+    Task {
+      await pause(wait)
+      session.retryProbe()
+      tap.release()
+    }
+  }
+
   /// 打的是英文：浮条没露过面，等键盘回到原来的软件，把字母原样放回去。
   private func handBack() {
     guard let tap else { return }
-    tap.reclaim()
+    tap.reclaim(goingBack: true)
     gate.startedEnglish()
     isHandingBack = true
     Task {
@@ -110,13 +122,13 @@ public final class AutoOpener: NSObject {
   private func watchCandidates() {
     guard session.phase == .closed, let app = frontApp, let id = app.bundleIdentifier,
           // 位置不会老变，不用每个字母都查。
-          learnedAt.duration(to: .now) > .seconds(2) else { return }
+          learnedAt.duration(to: .now) > (gate.typesEnglish ? .milliseconds(300) : .seconds(2)) else { return }
     learnedAt = .now
     Task {
       await pause(.milliseconds(120))
       guard session.phase == .closed, app.processIdentifier == frontApp?.processIdentifier, let candidates = CaretMemory.candidateWindow() else { return }
       // 之前当成了英文状态，猜错了。这个词打完，下个词就会出来。
-      gate.inputModeChanged()
+      gate.sawCandidates()
       guard CaretLocator.caret(in: app.processIdentifier) == nil, let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else { return }
       caretMemory.learn(candidates: candidates, window: window, app: id)
     }

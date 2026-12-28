@@ -25,7 +25,10 @@ public final class BarSession {
     /// 自动出来的浮条字删光后隔这么久收起。输入法上屏时会先清空再写入，不能当成删光。
     public var blankClose: Duration = .milliseconds(150)
     /// 判断不出是不是在打拼音时，最多藏这么久。不能让看不见的浮条一直占着键盘。
-    public var probeLimit: Duration = .milliseconds(600)
+    public var probeLimit: Duration = .milliseconds(1000)
+    /// 浮条刚拿到键盘时输入法还没接上来，字母会直接变成英文。隔这么久收回来重打，都不行才算在打英文。
+    /// 实测一般 60 毫秒接上，程序刚启动时要 280 毫秒，所以接上过一次之后只试前两次。
+    public var probeRetries: [Duration] = [.milliseconds(60), .milliseconds(100), .milliseconds(160), .milliseconds(250)]
     public var draftLife: Duration = .seconds(600)
     public init() {}
   }
@@ -51,6 +54,8 @@ public final class BarSession {
   public private(set) var openedAutomatically = false
   /// 自动打开后，先看这一下是不是在打拼音，看清之前不露面。
   public private(set) var isProbing = false
+  /// 刚才的字母没经过输入法，隔这么久重打一遍。打之前要调 retryProbe()。
+  @ObservationIgnored public var onProbeRetry: ((Duration) -> Void)?
   /// 用户在打英文：字没进浮条，要原样还给原来的软件。
   @ObservationIgnored public var onTypesEnglish: (() -> Void)?
   /// 译文刚填进输入框、还没发出去。
@@ -74,6 +79,9 @@ public final class BarSession {
   @ObservationIgnored private var followsFill = false
   @ObservationIgnored private var blankTask: Task<Void, Never>?
   @ObservationIgnored private var probeTask: Task<Void, Never>?
+  @ObservationIgnored private var retries = 0
+  @ObservationIgnored private var isRetrying = false
+  @ObservationIgnored private var hasComposed = false
   @ObservationIgnored private var debounceTask: Task<Void, Never>?
   @ObservationIgnored private var translateTask: Task<Void, Never>?
   @ObservationIgnored private var waitTask: Task<Void, Never>?
@@ -131,7 +139,7 @@ public final class BarSession {
     self.followsFill = followsFill
     probeTask = Task { [timing] in
       try? await Task.sleep(for: timing.probeLimit)
-      if !Task.isCancelled { isProbing = false }
+      if !Task.isCancelled { isProbing = false; isRetrying = false }
     }
   }
 
@@ -201,11 +209,17 @@ public final class BarSession {
   public func textChanged(_ text: String, composing: Bool) {
     guard phase == .editing || phase == .waitingToFill || phase == .detached else { return }
     if isProbing {
+      // 等着重打，现在框里的都不算。
+      if isRetrying { return }
       let typed = text.hasPrefix(original) ? text.dropFirst(original.count) : text[...]
-      if !composing {
-        if typed.isEmpty { return }
-        // 没经过拼音就直接上屏的字母，说明输入法在英文状态。
-        if typed.unicodeScalars.allSatisfy(\.isASCII) { handBack(); return }
+      if typed.isEmpty, !composing { return }
+      // 没经过拼音就直接上屏的字母：输入法还没接上来，或者在英文状态。
+      if !typed.isEmpty, typed.unicodeScalars.allSatisfy(\.isASCII) {
+        if retryLater() { return }
+        if !autoOpen.misjudged { handBack(); return }
+      } else {
+        hasComposed = true
+        autoOpen.provedChinese()
       }
       isProbing = false
       draft = nil
@@ -217,6 +231,24 @@ public final class BarSession {
     guard text != original else { return }
     original = text
     textDidChange(immediately: false)
+  }
+
+  private func retryLater() -> Bool {
+    let waits = timing.probeRetries.prefix(hasComposed && !autoOpen.misjudged ? 2 : .max)
+    guard let onProbeRetry, retries < waits.count else { return false }
+    isRetrying = true
+    retries += 1
+    onProbeRetry(waits[retries - 1])
+    return true
+  }
+
+  /// 清掉刚才没经过输入法的字母，准备重打。
+  public func retryProbe() {
+    guard isRetrying else { return }
+    isRetrying = false
+    isComposing = false
+    originalRevision += 1
+    presenter?.show(near: target)
   }
 
   private func handBack() {
@@ -542,7 +574,7 @@ public final class BarSession {
     original = ""; originalRevision += 1; isComposing = false; hasKeyboard = false
     translation = ""; translationSource = ""; translationFailed = false
     notice = nil; target = nil; replacingAll = false; copyOnly = false; openedAutomatically = false
-    isProbing = false; erasing = 0; followsFill = false; draft = nil
+    isProbing = false; isRetrying = false; retries = 0; erasing = 0; followsFill = false; draft = nil
   }
 
   private static let nothingFound = Notice("没取到文字。先点一下输入框再试")
