@@ -21,7 +21,7 @@ final class Demo: BarPresenter, FieldBridge {
   init() {
     window = NSWindow(contentRect: stage.frame, styleMask: .borderless, backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
-    window.appearance = NSAppearance(named: .aqua)
+    window.appearance = NSAppearance(named: .darkAqua)
     window.contentView = stage
   }
 
@@ -275,9 +275,13 @@ private final class Stage: NSView {
 
   private let chat = CGRect(x: 40, y: 66, width: 640, height: 276)
   private var field: CGRect { CGRect(x: chat.minX + 16, y: chat.maxY - 42, width: chat.width - 32, height: 32) }
-  private static let ink = NSColor(srgbRed: 0.11, green: 0.12, blue: 0.15, alpha: 1)
-  private static let gray = NSColor(srgbRed: 0.42, green: 0.44, blue: 0.50, alpha: 1)
-  private static let brand = NSColor(srgbRed: 0.27, green: 0.33, blue: 0.72, alpha: 1)
+  private static let ink = NSColor(srgbRed: 0.93, green: 0.94, blue: 0.96, alpha: 1)
+  private static let gray = NSColor(srgbRed: 0.64, green: 0.66, blue: 0.72, alpha: 1)
+  private static let brand = NSColor(srgbRed: 0.35, green: 0.41, blue: 0.86, alpha: 1)
+  /// 深色下靠明暗分层：聊天窗口最暗，浮在上面的依次更亮。
+  private static let chatFill = NSColor(srgbRed: 0.125, green: 0.13, blue: 0.15, alpha: 1)
+  private static let floating = NSColor(srgbRed: 0.185, green: 0.19, blue: 0.215, alpha: 1)
+  private static let selected = NSColor(srgbRed: 0.30, green: 0.31, blue: 0.35, alpha: 1)
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -335,16 +339,22 @@ private final class Stage: NSView {
     [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]
   }
 
-  static func card(_ rect: CGRect, radius: CGFloat, fill: NSColor, shadow blur: CGFloat, drop: CGFloat? = nil) {
+  static func card(_ rect: CGRect, radius: CGFloat, fill: NSColor, shadow blur: CGFloat, drop: CGFloat? = nil, edge: Bool = true) {
     NSGraphicsContext.saveGraphicsState()
     let shadow = NSShadow()
     shadow.shadowBlurRadius = blur
     shadow.shadowOffset = NSSize(width: 0, height: drop ?? blur / 3)
-    shadow.shadowColor = .black.withAlphaComponent(0.22)
+    shadow.shadowColor = .black.withAlphaComponent(0.55)
     shadow.set()
     fill.setFill()
     NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
     NSGraphicsContext.restoreGraphicsState()
+    guard edge else { return }
+    // 系统的深色窗口也有这样一圈细亮边，否则和背景分不开。
+    NSColor(white: 1, alpha: 0.13).setStroke()
+    let line = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
+    line.lineWidth = 0.5
+    line.stroke()
   }
 
   /// 竖直居中。
@@ -354,17 +364,17 @@ private final class Stage: NSView {
   }
 
   override func draw(_ dirtyRect: NSRect) {
-    NSGradient(starting: NSColor(srgbRed: 0.88, green: 0.91, blue: 0.96, alpha: 1), ending: NSColor(srgbRed: 0.92, green: 0.90, blue: 0.95, alpha: 1))?
+    NSGradient(starting: NSColor(srgbRed: 0.05, green: 0.06, blue: 0.09, alpha: 1), ending: NSColor(srgbRed: 0.11, green: 0.09, blue: 0.17, alpha: 1))?
       .draw(in: bounds, angle: 60)
     drawCaption()
     drawChat()
     // 真的浮条背景是半透明材质，离屏画不出来，用纯色代替。
-    if let bar { Self.card(bar.frame, radius: BarView.cornerRadius, fill: NSColor(white: 0.975, alpha: 1), shadow: 18) }
+    if let bar { Self.card(bar.frame, radius: BarView.cornerRadius, fill: Self.floating, shadow: 18) }
   }
 
   private func drawCaption() {
     let midY: CGFloat = 34, logo = CGRect(x: chat.minX, y: midY - 14, width: 28, height: 28)
-    Self.card(logo, radius: 7, fill: Self.brand, shadow: 0)
+    Self.card(logo, radius: 7, fill: Self.brand, shadow: 0, edge: false)
     let glyph = Self.style(16, .bold, .white), size = ("译" as NSString).size(withAttributes: glyph)
     Self.draw("译", glyph, x: logo.midX - size.width / 2, midY: midY)
     let title = Self.style(19, .semibold)
@@ -373,7 +383,7 @@ private final class Stage: NSView {
     for (index, key) in look.keys.enumerated() {
       let isDown = look.pressed.contains(index)
       let cap = CGRect(x: left, y: midY - 15 + (isDown ? 1.5 : 0), width: 34, height: 30)
-      Self.card(cap, radius: 7, fill: isDown ? Self.brand : .white, shadow: isDown ? 1 : 4)
+      Self.card(cap, radius: 7, fill: isDown ? Self.brand : Self.floating, shadow: isDown ? 1 : 4)
       let style = Self.style(16, .medium, isDown ? .white : Self.ink), size = (key as NSString).size(withAttributes: style)
       Self.draw(key, style, x: cap.midX - size.width / 2, midY: cap.midY)
       left = cap.maxX + 6
@@ -381,23 +391,23 @@ private final class Stage: NSView {
   }
 
   private func drawChat() {
-    Self.card(chat, radius: 12, fill: .white, shadow: 22)
+    Self.card(chat, radius: 12, fill: Self.chatFill, shadow: 22)
     for index in 0..<3 {
-      NSColor(white: 0.84, alpha: 1).setFill()
+      NSColor(white: 0.32, alpha: 1).setFill()
       NSBezierPath(ovalIn: CGRect(x: chat.minX + 14 + CGFloat(index) * 18, y: chat.minY + 11, width: 11, height: 11)).fill()
     }
     let title = Self.style(13, .semibold), width = ("Emma" as NSString).size(withAttributes: title).width
     Self.draw("Emma", title, x: chat.midX - width / 2, midY: chat.minY + 17)
-    NSColor(white: 0.91, alpha: 1).setFill()
+    NSColor(white: 0.22, alpha: 1).setFill()
     CGRect(x: chat.minX, y: chat.minY + 34, width: chat.width, height: 1).fill()
 
     drawMessages(in: CGRect(x: chat.minX, y: chat.minY + 35, width: chat.width, height: field.minY - chat.minY - 41))
 
     let border = NSBezierPath(roundedRect: field.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-    NSColor(white: 0.975, alpha: 1).setFill(); border.fill()
-    NSColor(white: 0.86, alpha: 1).setStroke(); border.stroke()
+    NSColor(white: 0.09, alpha: 1).setFill(); border.fill()
+    NSColor(white: 0.28, alpha: 1).setStroke(); border.stroke()
     if look.draft.isEmpty {
-      if bar == nil { Self.draw("输入消息", Self.style(14, .regular, NSColor(white: 0.62, alpha: 1)), x: field.minX + 16, midY: field.midY) }
+      if bar == nil { Self.draw("输入消息", Self.style(14, .regular, NSColor(white: 0.55, alpha: 1)), x: field.minX + 16, midY: field.midY) }
     } else {
       Self.draw(look.draft, Self.style(14), x: field.minX + 12, midY: field.midY)
     }
@@ -424,7 +434,7 @@ private final class Stage: NSView {
         let letter = Self.style(13, .semibold, .white.withAlphaComponent(alpha)), size = ("E" as NSString).size(withAttributes: letter)
         Self.draw("E", letter, x: face.midX - size.width / 2, midY: face.midY)
       }
-      (message.mine ? Self.brand : NSColor(white: 0.935, alpha: 1)).withAlphaComponent(alpha).setFill()
+      (message.mine ? Self.brand : NSColor(white: 0.23, alpha: 1)).withAlphaComponent(alpha).setFill()
       NSBezierPath(roundedRect: bubble, xRadius: 12, yRadius: 12).fill()
       Self.draw(message.text, style, x: bubble.minX + 12, midY: bubble.midY)
     }
@@ -437,11 +447,11 @@ private final class Stage: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
       if let caret {
-        NSColor(srgbRed: 0.16, green: 0.42, blue: 0.95, alpha: 1).setFill()
+        NSColor(srgbRed: 0.36, green: 0.62, blue: 1, alpha: 1).setFill()
         caret.fill()
       }
       if let toast {
-        Stage.card(toast.frame, radius: 8, fill: NSColor(white: 0.975, alpha: 1), shadow: 12, drop: 0)
+        Stage.card(toast.frame, radius: 8, fill: Stage.floating, shadow: 12, drop: 0)
         Stage.draw(toast.text, Stage.style(13, .medium), x: toast.frame.minX + 12, midY: toast.frame.midY)
       }
       if !candidates.isEmpty { drawCandidates() }
@@ -452,12 +462,12 @@ private final class Stage: NSView {
       let number = Stage.style(11, .regular, Stage.gray), padding: CGFloat = 9
       let widths = candidates.map { ($0 as NSString).size(withAttributes: Stage.style(15)).width.rounded(.up) + 14 + padding * 2 }
       let panel = CGRect(x: candidatesAt.minX, y: candidatesAt.maxY + 15, width: widths.reduce(8, +), height: 34)
-      Stage.card(panel, radius: 8, fill: .white, shadow: 12, drop: 0)
+      Stage.card(panel, radius: 8, fill: Stage.floating, shadow: 12, drop: 0)
       var x = panel.minX + 4
       for (index, word) in candidates.enumerated() {
         let cell = CGRect(x: x, y: panel.minY + 4, width: widths[index], height: 26)
         if index == 0 {
-          NSColor(white: 0.91, alpha: 1).setFill()
+          Stage.selected.setFill()
           NSBezierPath(roundedRect: cell, xRadius: 6, yRadius: 6).fill()
         }
         Stage.draw("\(index + 1)", number, x: cell.minX + padding, midY: cell.midY)

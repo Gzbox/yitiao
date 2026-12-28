@@ -17,7 +17,7 @@ Mac 上的边写边译浮条。用你自己的中文输入法打字，上面实�
 
 ## 看看效果
 
-https://github.com/user-attachments/assets/1afb9190-0dcb-4a15-a099-3e6daab858d6
+https://github.com/user-attachments/assets/1e3c6b19-077e-4e95-a582-4ae409c5c767
 
 <sub>画面由译条的真实界面生成，译文是系统翻译的原样结果，聊天是虚构的。演示里已经打开了“自动打开”。</sub>
 
