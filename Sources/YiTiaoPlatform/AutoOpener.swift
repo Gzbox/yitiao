@@ -29,6 +29,8 @@ public final class AutoOpener: NSObject {
     gate.currentApp = frontApp.flatMap(identify)
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(appQuit), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
     DistributedNotificationCenter.default().addObserver(
       self, selector: #selector(inputSourceChanged),
       name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
@@ -56,6 +58,10 @@ public final class AutoOpener: NSObject {
     // 打开自己的设置窗口时，状态图标仍显示刚才那个软件的状态。
     if app?.processIdentifier != ownPID { gate.currentApp = app.flatMap(identify) }
     refresh()
+  }
+
+  @objc private func appQuit(_ notification: Notification) {
+    gate.quit((notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication).flatMap(identify))
   }
 
   @objc private func inputSourceChanged() { gate.inputModeChanged(); tap?.moved(); refresh() }
@@ -86,7 +92,11 @@ public final class AutoOpener: NSObject {
   private func handle(_ event: TypingTap.Event) {
     switch event {
     case .started(let digits, let followsFill): Task { await open(after: digits, followsFill: followsFill) }
-    case .modeToggled: if !session.hasKeyboard { gate.inputModeChanged() }
+    // 键盘在浮条上时，切换的是浮条自己那份中英文状态。
+    case .modeToggled:
+      if !session.hasKeyboard { gate.toggledMode(in: frontApp.flatMap(identify)) }
+      refresh()
+    case .capsToggled: if !session.hasKeyboard { gate.inputModeChanged() }
     case .letterPassed: watchCandidates()
     // 键盘在浮条上时，回车是给浮条的。
     case .returned, .escaped: if !session.hasKeyboard { gate.searchEnded() }
@@ -123,15 +133,16 @@ public final class AutoOpener: NSObject {
 
   /// 用户直接在原来的软件里打字时，看一眼输入法的候选窗：出来了就说明在打中文，位置也说明了光标在哪。
   private func watchCandidates() {
-    guard session.phase == .closed, let app = frontApp, let id = app.bundleIdentifier,
+    guard session.phase == .closed, let app = frontApp, let id = identify(app),
           // 位置不会老变，不用每个字母都查。
-          learnedAt.duration(to: .now) > (gate.typesEnglish ? .milliseconds(300) : .seconds(2)) else { return }
+          learnedAt.duration(to: .now) > (gate.isEnglish(id) ? .milliseconds(300) : .seconds(2)) else { return }
     learnedAt = .now
+    let toggles = gate.toggles
     Task {
       await pause(.milliseconds(120))
       guard session.phase == .closed, app.processIdentifier == frontApp?.processIdentifier, let candidates = CaretMemory.candidateWindow() else { return }
       // 之前当成了英文状态，猜错了。这个词打完，下个词就会出来。
-      gate.sawCandidates()
+      gate.sawCandidates(in: id, typedAt: toggles)
       guard CaretLocator.caret(in: app.processIdentifier) == nil, let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else { return }
       caretMemory.learn(candidates: candidates, window: window, app: id)
     }

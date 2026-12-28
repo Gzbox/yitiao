@@ -426,6 +426,21 @@ struct Rig {
     gate.searchStarted(); gate.searchEnded(); #expect(gate.isArmed("a"))
   }
 
+  @Test func 在软件里切到英文_字母留在原处_切回来才打开() {
+    let rules = AppRules(), gate = AutoOpenGate(rules: rules); rules.apps = [AppRule(id: "a"), AppRule(id: "b")]; gate.isOn = true
+    gate.toggledMode(in: "a"); #expect(!gate.isArmed("a")); #expect(gate.isArmed("b"))
+    // 输入法记得每个软件的状态，切走再回来仍是英文。
+    gate.leftApp(); #expect(!gate.isArmed("a")); gate.inputModeChanged(); #expect(!gate.isArmed("a"))
+    gate.toggledMode(in: "a"); #expect(gate.isArmed("a"))
+    // 记反了：候选窗出来就改过来，下一个词照常打开，也不影响对浮条的判断。
+    gate.toggledMode(in: "a"); gate.sawCandidates(in: "a", typedAt: gate.toggles); #expect(gate.isArmed("a")); #expect(!gate.misjudged)
+    // 打完字母马上按 ⇧：看到的是切换前的候选窗，不能把英文改回中文。
+    let before = gate.toggles; gate.toggledMode(in: "a"); gate.sawCandidates(in: "a", typedAt: before); #expect(!gate.isArmed("a")); gate.toggledMode(in: "a")
+    gate.toggledMode(in: "a"); gate.quit("a"); #expect(gate.isArmed("a"))
+    // 只是猜在打英文时，按 ⇧ 就重新判断。
+    gate.startedEnglish(); gate.toggledMode(in: "a"); #expect(gate.isArmed("a"))
+  }
+
   // MARK: 按回车直接发送
 
   @Test func 默认只填入_打开开关才发送() async {
@@ -543,7 +558,7 @@ struct Rig {
   @Test func 误判成英文_下次就把浮条显示出来() async {
     let r = autoRig(), gate = r.session.autoOpen; var handedBack = 0; r.session.onTypesEnglish = { handedBack += 1; gate.startedEnglish() }
     r.session.openAutomatically(); r.session.textChanged("w", composing: false); #expect(handedBack == 1); #expect(!gate.isArmed(Self.wechat.bundleID))
-    gate.sawCandidates(); #expect(gate.isArmed(Self.wechat.bundleID))
+    gate.sawCandidates(in: Self.wechat.bundleID, typedAt: gate.toggles); #expect(gate.isArmed(Self.wechat.bundleID))
     r.session.openAutomatically(); r.session.textChanged("w", composing: false)
     #expect(handedBack == 1); #expect(r.session.phase == .editing); #expect(!r.session.isProbing); #expect(r.session.original == "w")
     r.session.close(); gate.inputModeChanged(); r.session.openAutomatically(); r.session.textChanged("w", composing: false); #expect(handedBack == 2)

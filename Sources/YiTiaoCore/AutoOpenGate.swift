@@ -11,13 +11,19 @@ public final class AutoOpenGate {
   public private(set) var typesEnglish = false
   /// 刚才当成打英文、把字还了回去，结果输入法在打中文。再碰到拿不准的，宁可把浮条显示出来。
   private(set) var misjudged = false
+  /// 用户在这些软件里按 ⇧ 切到了英文。输入法给每个软件各记一份中英文状态，浮条那份不会跟着变，
+  /// 所以要替它记着：切到英文的软件里，字母直接留在原处。
+  private var switchedToEnglish: Set<String> = []
+  /// 按 ⇧ 切换过几次。用来认出切换之前安排的检查。
+  public private(set) var toggles = 0
   /// 现在位于最前的软件。
   public var currentApp: String?
 
   public init(rules: AppRules) { self.rules = rules }
 
   public func covers(_ app: String?) -> Bool { isOn && rules.rule(for: app)?.autoOpens == true }
-  public func isArmed(_ app: String?) -> Bool { covers(app) && !isSearching && !typesEnglish }
+  public func isArmed(_ app: String?) -> Bool { covers(app) && !isSearching && !isEnglish(app) }
+  public func isEnglish(_ app: String?) -> Bool { typesEnglish || app.map(switchedToEnglish.contains) ?? false }
 
   public func searchStarted() { isSearching = true }
   /// 在目标软件里按了回车或 esc，搜索完了。
@@ -26,7 +32,22 @@ public final class AutoOpenGate {
   public func leftApp() { isSearching = false; inputModeChanged() }
   public func startedEnglish() { typesEnglish = true }
   public func inputModeChanged() { typesEnglish = false; misjudged = false }
-  /// 用户在原来的软件里打字时，输入法的候选窗出来了。
-  public func sawCandidates() { if typesEnglish { typesEnglish = false; misjudged = true } }
+  /// 用户在这个软件里单独按了一下 ⇧。
+  public func toggledMode(in app: String?) {
+    toggles += 1
+    let wasGuess = typesEnglish
+    inputModeChanged()
+    guard !wasGuess, let app else { return }
+    if switchedToEnglish.remove(app) == nil { switchedToEnglish.insert(app) }
+  }
+  /// 软件退出了，再打开时输入法从中文开始。
+  public func quit(_ app: String?) { if let app { switchedToEnglish.remove(app) } }
+  /// 用户在原来的软件里打字时，输入法的候选窗出来了：其实在打中文，之前记反了或者猜错了。
+  /// typedAt 是打那个字母时的 toggles：之后又切换过的话，看到的是还没消失的旧候选窗，不算数。
+  public func sawCandidates(in app: String?, typedAt: Int) {
+    guard typedAt == toggles else { return }
+    quit(app)
+    if typesEnglish { typesEnglish = false; misjudged = true }
+  }
   func provedChinese() { misjudged = false }
 }

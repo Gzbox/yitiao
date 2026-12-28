@@ -282,8 +282,16 @@ final class DryRun {
 
     equal(g.shiftChanged(isDown: true), false, "按下 ⇧")
     equal(g.shiftChanged(isDown: false), true, "单独按一下 ⇧ 是切换中英文")
+    g.isArmed = true; _ = g.shiftChanged(isDown: true); _ = g.shiftChanged(isDown: false)
+    equal(down(&g, 45, "n"), .pass, "刚切换完，判断出来之前不接管")
     _ = g.shiftChanged(isDown: true); _ = down(&g, 45, "N", .maskShift)
     equal(g.shiftChanged(isDown: false), false, "⇧ 加字母不是切换")
+    _ = g.shiftChanged(isDown: true, withOthers: true)
+    equal(g.shiftChanged(isDown: false, withOthers: true), false, "先按 ⌃ 再按 ⇧ 是快捷键，不是切换")
+    _ = g.shiftChanged(isDown: true); g.otherModifierChanged()
+    equal(g.shiftChanged(isDown: false), false, "按着 ⇧ 又按 ⌘，不是切换")
+    _ = g.shiftChanged(isDown: true); g.moved()
+    equal(g.shiftChanged(isDown: false), false, "按着 ⇧ 点鼠标是选字，不是切换")
 
     equal(CaretLocator.usable(CGRect(x: 1543, y: 835, width: 0, height: 28), mainDisplayHeight: 982), CGRect(x: 1543, y: 119, width: 0, height: 28), "光标坐标换算")
     equal(CaretLocator.usable(CGRect(x: 0, y: 982, width: 0, height: 0), mainDisplayHeight: 982), nil, "零高度的假光标不用")

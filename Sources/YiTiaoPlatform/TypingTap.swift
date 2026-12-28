@@ -63,15 +63,20 @@ nonisolated package struct TypingFilter: Sendable {
 
   package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
   package mutating func holdAgain() { isHolding = true; isArmed = false }
+  /// 按着 ⇧ 又按了别的修饰键。
+  package mutating func otherModifierChanged() { shiftAlone = false }
   package mutating func filled() { justFilled = true }
   /// 光标换了地方，或者切换了中英文，之前打的都不作数。
-  package mutating func moved() { digits = ""; justFilled = false; guess = PinyinGuess() }
+  package mutating func moved() { digits = ""; justFilled = false; guess = PinyinGuess(); shiftAlone = false }
 
   /// 单独按一下 ⇧ 是切换中英文。返回 true 表示刚切换过。
-  package mutating func shiftChanged(isDown: Bool) -> Bool {
-    defer { shiftAlone = isDown }
-    guard !isDown, shiftAlone else { return false }
+  /// 和别的修饰键一起按的是快捷键，不算。
+  package mutating func shiftChanged(isDown: Bool, withOthers: Bool = false) -> Bool {
+    defer { shiftAlone = isDown && !withOthers }
+    guard !isDown, shiftAlone, !withOthers else { return false }
     moved()
+    // 切到了哪边由主线程判断，没判断完之前不接管，免得把紧接着打的英文收进来。
+    isArmed = false
     return true
   }
 }
@@ -106,7 +111,7 @@ nonisolated package struct PinyinGuess: Sendable {
 /// 只在指定软件位于最前时才开着；按键只在内存里过一下，不记录。跑在自己的线程上，主线程忙时也不拖慢打字。
 nonisolated package final class TypingTap: @unchecked Sendable {
   package enum Event: Equatable, Sendable {
-    case started(digits: String, followsFill: Bool), returned, search, escaped, modeToggled
+    case started(digits: String, followsFill: Bool), returned, search, escaped, modeToggled, capsToggled
     /// 没接管的字母，可能正在原来的软件里打拼音。
     case letterPassed
   }
@@ -207,9 +212,11 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let isOwn = event.getIntegerValueField(.eventSourceUserData) == Stroke.mark
     let key = event.getIntegerValueField(.keyboardEventKeycode), flags = event.flags
     if type == .flagsChanged {
-      let isShift = key == 56 || key == 60
-      if !isOwn, key == 57 { moved(); tell(.modeToggled) }
-      if !isOwn, isShift, state.withLock({ $0.filter.shiftChanged(isDown: flags.contains(.maskShift)) }) { tell(.modeToggled) }
+      guard !isOwn else { return false }
+      if key == 57 { moved(); tell(.capsToggled); return false }
+      guard key == 56 || key == 60 else { state.withLock { $0.filter.otherModifierChanged() }; return false }
+      let withOthers = !flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
+      if state.withLock({ $0.filter.shiftChanged(isDown: flags.contains(.maskShift), withOthers: withOthers) }) { tell(.modeToggled) }
       return false
     }
     guard type == .keyDown || type == .keyUp, !isOwn else { return false }
