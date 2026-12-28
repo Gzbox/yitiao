@@ -20,10 +20,13 @@ trap 'rm -rf "$stage"' EXIT
 contents="$stage/译条.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$products/YiTiaoApp" "$contents/MacOS/YiTiao"
+# 调试信息里有编译这台电脑的用户名和路径，不能带出去。
+strip -S "$contents/MacOS/YiTiao"
 cp Resources/Info.plist "$contents/Info.plist"
 cp Resources/AppIcon.icns "$contents/Resources/AppIcon.icns"
 # 依赖库的界面文字在这里面，缺了它打开设置窗口就会崩溃。
 cp -R "$products/KeyboardShortcuts_KeyboardShortcuts.bundle" "$contents/Resources/"
+{ echo "译条"; echo; cat LICENSE; printf '\n\nKeyboardShortcuts\n\n'; cat "$scratch/checkouts/KeyboardShortcuts/license"; } > "$contents/Resources/Licenses.txt"
 plutil -lint -s "$contents/Info.plist"
 
 echo "==> 签名"
