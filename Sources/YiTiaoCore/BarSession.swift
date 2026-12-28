@@ -26,7 +26,7 @@ public final class BarSession {
     public var blankClose: Duration = .milliseconds(150)
     /// 判断不出是不是在打拼音时，最多藏这么久。不能让看不见的浮条一直占着键盘。
     public var probeLimit: Duration = .milliseconds(600)
-    public var draftLife: Duration = .seconds(120)
+    public var draftLife: Duration = .seconds(600)
     public init() {}
   }
 
@@ -53,6 +53,8 @@ public final class BarSession {
   public private(set) var isProbing = false
   /// 用户在打英文：字没进浮条，要原样还给原来的软件。
   @ObservationIgnored public var onTypesEnglish: (() -> Void)?
+  /// 译文刚填进输入框、还没发出去。
+  @ObservationIgnored public var onFilled: (() -> Void)?
   public let rules: AppRules
   public let autoOpen: AutoOpenGate
 
@@ -69,6 +71,7 @@ public final class BarSession {
   /// 没写完就点了别处。短时间内回到同一个软件接着写。
   @ObservationIgnored private var draft: (text: String, app: String?, savedAt: ContinuousClock.Instant)?
   @ObservationIgnored private var erasing = 0
+  @ObservationIgnored private var followsFill = false
   @ObservationIgnored private var blankTask: Task<Void, Never>?
   @ObservationIgnored private var probeTask: Task<Void, Never>?
   @ObservationIgnored private var debounceTask: Task<Void, Never>?
@@ -121,9 +124,11 @@ public final class BarSession {
 
   /// 用户在指定的软件里开始打字。
   /// digits 是紧挨在前面、已经落进输入框的数字，比如“3点”的 3：一起翻译，填入时把框里的删掉。
-  public func openAutomatically(after digits: String = "") {
+  /// followsFill 表示紧接着上一句译文，两句之间要空一格。
+  public func openAutomatically(after digits: String = "", followsFill: Bool = false) {
     guard phase == .closed else { return }
     open(automatically: true, after: digits)
+    self.followsFill = followsFill
     probeTask = Task { [timing] in
       try? await Task.sleep(for: timing.probeLimit)
       if !Task.isCancelled { isProbing = false }
@@ -138,7 +143,6 @@ public final class BarSession {
     openedAutomatically = automatically
     isProbing = automatically
     target = bridge.frontmostTarget()
-    autoOpen.resume(target?.bundleID)
     language = rules.language(for: target?.bundleID)
     phase = .editing
     let kept = draft.flatMap { $0.app == target?.bundleID && $0.savedAt.duration(to: .now) < timing.draftLife ? $0.text : nil } ?? ""
@@ -155,7 +159,6 @@ public final class BarSession {
     keepOpen()
     guard !replacingAll, !copyOnly else { presenter?.show(near: target); return }
     target = bridge.frontmostTarget() ?? target
-    autoOpen.resume(target?.bundleID)
     useLanguage(rules.language(for: target?.bundleID))
     phase = .editing
     notice = nil
@@ -366,7 +369,7 @@ public final class BarSession {
 
   func fill() async {
     guard phase == .editing || phase == .waitingToFill, isFresh else { return }
-    await deliver(translation)
+    await deliver(followsFill && language.spacesSentences ? " " + translation : translation)
   }
 
   /// untranslated 为 true 时填的是原文：用户说这句不译。
@@ -403,16 +406,16 @@ public final class BarSession {
     case .sent: finish(); return
     case .filled:
       finish()
-      if untranslated { showPaused(near: target) } else { autoOpen.didFill(target.bundleID) }
+      if !untranslated { onFilled?() }
       return
     case .filledNotSent:
-      autoOpen.didFill(target.bundleID)
+      onFilled?()
       notice = Notice("已填入，没替你发送。看一眼输入框，再自己发出去")
       leaveForManualPaste(for: timing.notSentNotice)
       return
     default: break
     }
-    bridge.copy(text)
+    bridge.copy(text.trimmingCharacters(in: .whitespaces))
     if result == .notConsumed {
       phase = .editing
       notice = Notice("可能没填进去。看一眼输入框，没有再按 ↩。\(what)已复制", isError: true)
@@ -433,21 +436,12 @@ public final class BarSession {
 
   public func escapePressed() {
     if phase == .waitingToFill { cancelWaiting(); return }
-    guard openedAutomatically, phase == .editing, let target else { close(); return }
-    // 自动出来的浮条按 esc，意思是“这里先不译”。已经打的字原样还给输入框，不能让用户重打。
-    autoOpen.pause(target.bundleID)
-    if !isBlank, !replacingAll { Task { await deliver(original, untranslated: true) }; return }
+    // 自动出来的浮条按 esc，意思是“这句不译”。已经打的字原样还给输入框，不能让用户重打。
+    if openedAutomatically, phase == .editing, target != nil, !isBlank, !replacingAll {
+      Task { await deliver(original, untranslated: true) }
+      return
+    }
     close()
-    showPaused(near: target)
-  }
-
-  /// 不说一声，用户会以为自动打开坏了。键盘留在原来的软件里，提示一会儿就收。
-  private func showPaused(near target: Target) {
-    self.target = target
-    phase = .detached
-    notice = Notice("这里先不自动翻译。要用时按快捷键")
-    presenter?.show(near: target, takingKeyboard: false)
-    closeLater(after: timing.copiedNotice)
   }
 
   /// 关闭浮条。原文和译文留在内存里，下次按 ↑ 找回。
@@ -548,7 +542,7 @@ public final class BarSession {
     original = ""; originalRevision += 1; isComposing = false; hasKeyboard = false
     translation = ""; translationSource = ""; translationFailed = false
     notice = nil; target = nil; replacingAll = false; copyOnly = false; openedAutomatically = false
-    isProbing = false; erasing = 0; draft = nil
+    isProbing = false; erasing = 0; followsFill = false; draft = nil
   }
 
   private static let nothingFound = Notice("没取到文字。先点一下输入框再试")

@@ -13,6 +13,9 @@ nonisolated package struct TypingFilter: Sendable {
   /// 刚打的、紧挨在后面这个字母之前的数字。
   package private(set) var digits = ""
   private var shiftAlone = false
+  /// 上一个动作是填入译文，中间没按过别的键。
+  private var justFilled = false
+  package private(set) var followsFill = false
   /// 按下已存起来、还没抬起的键，抬起要跟着存。
   private var typed: Set<Int64> = []
 
@@ -34,12 +37,19 @@ nonisolated package struct TypingFilter: Sendable {
     shiftAlone = false
     let before = digits
     digits = ""
+    followsFill = justFilled
+    justFilled = false
     if flags.contains(.maskCommand), character == "f" { return .search }
     let isPlain = flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
     // 和输入法一样，只有小写字母才会开始打拼音。数字、标点直接进输入框，数字记着，后面可能要一起译。
     let isLower = isPlain && flags.isDisjoint(with: [.maskShift, .maskAlphaShift])
-    if isArmed, isLower, let character, ("0"..."9").contains(character) { digits = before + String(character); return .pass }
-    if isArmed, isLower, !isRepeat, let character, ("a"..."z").contains(character) {
+    if isArmed, isLower, let character, ("0"..."9").contains(character) {
+      // 正在打拼音时按数字是选词，不会进输入框。当成数字的话，填入时会多删一个字。
+      if guess.isTyping { _ = guess.pressed(key: key, character: character, isModified: false) } else { digits = before + String(character) }
+      return .pass
+    }
+    // 正在原来的软件里打一个词，打完再说。中途接管会把它劈成两半。
+    if isArmed, isLower, !isRepeat, !guess.isTyping, let character, ("a"..."z").contains(character) {
       digits = before
       isHolding = true
       isArmed = false
@@ -53,31 +63,40 @@ nonisolated package struct TypingFilter: Sendable {
 
   package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
   package mutating func holdAgain() { isHolding = true; isArmed = false }
-  package mutating func forgetDigits() { digits = "" }
+  package mutating func filled() { justFilled = true }
+  /// 光标换了地方，或者切换了中英文，之前打的都不作数。
+  package mutating func moved() { digits = ""; justFilled = false; guess = PinyinGuess() }
 
   /// 单独按一下 ⇧ 是切换中英文。返回 true 表示刚切换过。
   package mutating func shiftChanged(isDown: Bool) -> Bool {
     defer { shiftAlone = isDown }
-    return !isDown && shiftAlone
+    guard !isDown, shiftAlone else { return false }
+    moved()
+    return true
   }
 }
 
 /// 聊天软件不告诉我们有没有未选定的拼音，只能从按键推断：打过字母、还没按空格或数字选词，就当是在打拼音。
 nonisolated package struct PinyinGuess: Sendable {
-  private var isTyping = false
+  /// 还没选词的字母数。
+  private var letters = 0
+  package var isTyping: Bool { letters > 0 }
   package init() {}
 
   /// 返回 true 表示这是单独的一下回车，不是在给拼音上屏。
   package mutating func pressed(key: Int64, character: Unicode.Scalar?, isModified: Bool) -> Bool {
     if ReturnKeyFilter.keys.contains(key) {
-      defer { isTyping = false }
+      defer { letters = 0 }
       return !isTyping && !isModified
     }
+    // 大写字母也会进输入法。
+    if let character, ("A"..."Z").contains(character) { letters += 1; return false }
+    if key == 51 { letters = isModified ? 0 : max(0, letters - 1); return false }
     if isModified { return false }
     // esc、空格。
-    if key == 53 || key == 49 { isTyping = false; return false }
+    if key == 53 || key == 49 { letters = 0; return false }
     if let character {
-      if ("a"..."z").contains(character) { isTyping = true } else if ("1"..."9").contains(character) { isTyping = false }
+      if ("a"..."z").contains(character) { letters += 1 } else if ("1"..."9").contains(character) { letters = 0 }
     }
     return false
   }
@@ -87,7 +106,7 @@ nonisolated package struct PinyinGuess: Sendable {
 /// 只在指定软件位于最前时才开着；按键只在内存里过一下，不记录。跑在自己的线程上，主线程忙时也不拖慢打字。
 nonisolated package final class TypingTap: @unchecked Sendable {
   package enum Event: Equatable, Sendable {
-    case started(digits: String), returned, search, escaped, modeToggled
+    case started(digits: String, followsFill: Bool), returned, search, escaped, modeToggled
     /// 没接管的字母，可能正在原来的软件里打拼音。
     case letterPassed
   }
@@ -155,7 +174,8 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     watch(hold)
   }
 
-  package func forgetDigits() { state.withLock { $0.filter.forgetDigits() } }
+  package func filled() { state.withLock { $0.filter.filled() } }
+  package func moved() { state.withLock { $0.filter.moved() } }
 
   private func watch(_ hold: Int) {
     let (seconds, atto) = holdLimit.components
@@ -188,6 +208,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let key = event.getIntegerValueField(.keyboardEventKeycode), flags = event.flags
     if type == .flagsChanged {
       let isShift = key == 56 || key == 60
+      if !isOwn, key == 57 { moved(); tell(.modeToggled) }
       if !isOwn, isShift, state.withLock({ $0.filter.shiftChanged(isDown: flags.contains(.maskShift)) }) { tell(.modeToggled) }
       return false
     }
@@ -195,12 +216,12 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     let character = Self.character(of: event), isDown = type == .keyDown
     let copy = Batch(events: Self.marked(event).map { [$0] } ?? [])
-    let (verdict, hold, digits) = state.withLock { s in
+    let (verdict, hold, digits, followsFill) = state.withLock { s in
       let verdict = s.filter.verdict(key: key, character: character, flags: flags, isDown: isDown, isRepeat: isRepeat)
       if verdict == .start { s.hold += 1; s.recent = []; s.isRecording = true }
       if verdict == .pass, s.isRecording { s.recent += copy.events }
       if verdict == .start || verdict == .hold { s.held += copy.events }
-      return (verdict, s.hold, s.filter.digits)
+      return (verdict, s.hold, s.filter.digits, s.filter.followsFill)
     }
     switch verdict {
     case .pass:
@@ -211,7 +232,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     case .search: tell(.search); return false
     case .escaped: tell(.escaped); return false
     case .start:
-      tell(.started(digits: digits))
+      tell(.started(digits: digits, followsFill: followsFill))
       watch(hold)
       return true
     }

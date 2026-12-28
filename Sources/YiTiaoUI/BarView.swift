@@ -229,11 +229,11 @@ final class BarView: NSView {
 
   private func renderActions() {
     let action = session.primaryAction
-    // 自动出来的浮条，esc 是“这里先不译”，不只是关掉。
+    // 自动出来的浮条，esc 是“这句不译”，不只是关掉。
     let skip = session.openedAutomatically ? "esc 不译   " : ""
     let verb = session.returnSends ? "发送" : "填入"
     let (text, spoken) = switch action {
-    case .close: session.openedAutomatically ? ("esc 先不译", "按 esc 暂停自动打开") : ("esc 关闭", "按 esc 关闭")
+    case .close: ("esc 关闭", "按 esc 关闭")
     case .fill: ("\(skip)↩ \(verb)", "按回车\(verb)" + (skip.isEmpty ? "" : "，按 esc 把原文放回输入框"))
     case .waiting: ("esc 取消", "按 esc 取消填入")
     case .retry: ("↩ 重试", "按回车重试")

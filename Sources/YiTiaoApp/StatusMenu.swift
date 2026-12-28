@@ -6,7 +6,7 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
-  private var app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?, resume: NSMenuItem?
+  private var app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
   private let openSettings: () -> Void
@@ -18,14 +18,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     item.button?.setAccessibilityLabel("译条")
     item.button?.toolTip = "译条"
     item.menu = makeMenu()
-    observe()
-  }
-
-  /// 自动打开在当前软件里暂停时，图标变淡，看一眼就知道。
-  private func observe() {
-    withObservationTracking { item.button?.appearsDisabled = session.autoOpen.isPausedHere } onChange: { [weak self] in
-      Task { @MainActor in self?.observe() }
-    }
   }
 
   /// 和程序 logo 用同一个“译”字，用户才认得出来。
@@ -52,7 +44,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     menu.delegate = self
     let open = add("打开浮条", #selector(openBarChosen), to: menu)
     open.setShortcut(for: .openBar)
-    resume = add("恢复自动打开", #selector(resumeChosen), to: menu)
     menu.addItem(.separator())
     // 只管眼前这个软件，不用进设置就能改。
     app = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
@@ -79,7 +70,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
   func menuWillOpen(_ menu: NSMenu) {
     // 菜单开着时快捷键交给菜单项处理，否则可能触发两次，变成“带入”。
     KeyboardShortcuts.disable(.openBar)
-    resume?.isHidden = !session.autoOpen.isPausedHere
     let id = session.autoOpen.currentApp, rule = session.rules.rule(for: id), wanted = session.rules.language(for: id)
     app?.title = id.map { "在“\(AppInfo($0).name)”里" } ?? ""
     for entry in [app, autoOpen, sends] { entry?.isHidden = id == nil }
@@ -95,7 +85,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
   // 等菜单完全收起再动，键盘这时才回到用户原来的软件。
   @objc private func openBarChosen() { DispatchQueue.main.async { self.openBar() } }
-  @objc private func resumeChosen() { session.autoOpen.resume(session.autoOpen.currentApp) }
   @objc private func autoOpenChosen() {
     let id = session.autoOpen.currentApp, turnsOn = !session.autoOpen.covers(id)
     session.rules.update(id) { $0.autoOpens = turnsOn }

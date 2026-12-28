@@ -238,6 +238,8 @@ final class DryRun {
     equal(down(&f, 18, "1"), .pass, "数字接着进")
     equal(down(&f, 45, "N", .maskShift), .pass, "大写字母不是在打拼音")
     equal(f.digits, "", "中间隔了别的字，之前的数字不算")
+    equal(down(&f, 18, "1"), .pass, "数字选词")
+    equal(f.digits, "", "选词的数字没进输入框，不能算")
     equal(down(&f, 20, "3"), .pass, "又打一个数字")
     equal(down(&f, 45, "n"), .start, "第一个小写字母叫出浮条")
     equal(f.digits, "3", "带上紧挨着的数字")
@@ -259,6 +261,24 @@ final class DryRun {
     _ = down(&g, 45, "n")
     equal(down(&g, 53, "\u{1B}"), .escaped, "esc 退出搜索")
     equal(down(&g, 36, "\r"), .returned, "esc 取消拼音后，回车是单独的")
+
+    var h = TypingFilter(); h.isArmed = false
+    _ = down(&h, 45, "n"); h.isArmed = true
+    equal(down(&h, 34, "i"), .pass, "词打到一半不接管")
+    _ = down(&h, 49, " ")
+    equal(down(&h, 45, "n"), .start, "选完词，下个词就出来")
+    h.stopHolding(); h.isArmed = true
+    _ = down(&h, 45, "N", .maskShift)
+    equal(down(&h, 34, "i"), .pass, "大写开头的词也不劈开")
+    _ = down(&h, 51, "\u{7F}"); _ = down(&h, 51, "\u{7F}")
+    h.filled()
+    equal(down(&h, 45, "n"), .start, "删光后重打就出来")
+    equal(h.followsFill, true, "紧接着上一句译文")
+    h.stopHolding(); h.isArmed = true; h.filled(); _ = down(&h, 49, " ")
+    equal(down(&h, 45, "n"), .start, "填完自己按过空格")
+    equal(h.followsFill, false, "不用再补空格")
+    h.stopHolding(); h.isArmed = false; _ = down(&h, 45, "n"); h.isArmed = true; h.moved()
+    equal(down(&h, 45, "n"), .start, "点了别处，之前打的不作数")
 
     equal(g.shiftChanged(isDown: true), false, "按下 ⇧")
     equal(g.shiftChanged(isDown: false), true, "单独按一下 ⇧ 是切换中英文")

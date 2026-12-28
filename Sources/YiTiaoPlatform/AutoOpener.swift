@@ -13,6 +13,7 @@ public final class AutoOpener: NSObject {
   private var frontApp: NSRunningApplication?
   private let caretMemory = CaretMemory()
   private var isHandingBack = false
+  private var lastPhase = BarSession.Phase.closed
   private var learnedAt = ContinuousClock.now - .seconds(60)
   private let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -32,6 +33,7 @@ public final class AutoOpener: NSObject {
       self, selector: #selector(inputSourceChanged),
       name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
     session.onTypesEnglish = { [weak self] in self?.handBack() }
+    session.onFilled = { [weak self] in self?.tap?.filled() }
     observe()
   }
 
@@ -45,14 +47,14 @@ public final class AutoOpener: NSObject {
 
   @objc private func appActivated(_ notification: Notification) {
     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(frontApp.flatMap(identify)) }
+    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(); tap?.moved() }
     frontApp = app
     // 打开自己的设置窗口时，状态图标仍显示刚才那个软件的状态。
     if app?.processIdentifier != ownPID { gate.currentApp = app.flatMap(identify) }
     refresh()
   }
 
-  @objc private func inputSourceChanged() { gate.inputModeChanged(); refresh() }
+  @objc private func inputSourceChanged() { gate.inputModeChanged(); tap?.moved(); refresh() }
 
   /// 只在指定软件位于最前时才监听按键，别处完全不参与。
   private func refresh() {
@@ -71,19 +73,20 @@ public final class AutoOpener: NSObject {
       }
     }
     if !isClosed, !isProbing { tap?.settle() }
+    // 没打完就关了浮条，那几个字母不会留在原来的软件里。
+    if isClosed, lastPhase == .editing || lastPhase == .detached { tap?.moved() }
+    lastPhase = session.phase
     tap?.arm(isClosed && isArmed && !isHandingBack && !Self.typesEnglish())
   }
 
   private func handle(_ event: TypingTap.Event) {
-    let id = frontApp.flatMap(identify)
     switch event {
-    case .started(let digits): Task { await open(after: digits) }
+    case .started(let digits, let followsFill): Task { await open(after: digits, followsFill: followsFill) }
     case .modeToggled: if !session.hasKeyboard { gate.inputModeChanged() }
-    case .letterPassed: learnCaret()
+    case .letterPassed: watchCandidates()
     // 键盘在浮条上时，回车是给浮条的。
-    case .returned: if !session.hasKeyboard { gate.returnPressed(id) }
+    case .returned, .escaped: if !session.hasKeyboard { gate.searchEnded() }
     case .search: if !session.hasKeyboard { gate.searchStarted() }
-    case .escaped: if !session.hasKeyboard { gate.searchEnded() }
     }
   }
 
@@ -103,27 +106,29 @@ public final class AutoOpener: NSObject {
     }
   }
 
-  /// 用户直接在原来的软件里打拼音时，顺便记下候选窗的位置，下次浮条就知道该出现在哪。
-  private func learnCaret() {
+  /// 用户直接在原来的软件里打字时，看一眼输入法的候选窗：出来了就说明在打中文，位置也说明了光标在哪。
+  private func watchCandidates() {
     guard session.phase == .closed, let app = frontApp, let id = app.bundleIdentifier,
           // 位置不会老变，不用每个字母都查。
           learnedAt.duration(to: .now) > .seconds(2) else { return }
     learnedAt = .now
     Task {
       await pause(.milliseconds(120))
-      guard session.phase == .closed, CaretLocator.caret(in: app.processIdentifier) == nil,
-            let candidates = CaretMemory.candidateWindow(), let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else { return }
+      guard session.phase == .closed, app.processIdentifier == frontApp?.processIdentifier, let candidates = CaretMemory.candidateWindow() else { return }
+      // 之前当成了英文状态，猜错了。这个词打完，下个词就会出来。
+      gate.inputModeChanged()
+      guard CaretLocator.caret(in: app.processIdentifier) == nil, let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else { return }
       caretMemory.learn(candidates: candidates, window: window, app: id)
     }
   }
 
-  private func open(after digits: String) async {
+  private func open(after digits: String, followsFill: Bool) async {
     guard let tap else { return }
     // 无论开没开成，存着的字都要放出去：开成了进浮条，没开成回到原来的地方。
     defer { tap.release(); refresh() }
     guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)),
           Self.mayBeTyping(in: app.processIdentifier) else { return }
-    session.openAutomatically(after: digits)
+    session.openAutomatically(after: digits, followsFill: followsFill)
     let deadline = ContinuousClock.now + .milliseconds(300)
     while NSApp.keyWindow == nil, ContinuousClock.now < deadline { await pause(.milliseconds(5)) }
     guard NSApp.keyWindow != nil else { session.close(); return }
@@ -133,7 +138,7 @@ public final class AutoOpener: NSObject {
 
   private func clicked() {
     guard let app = frontApp else { return }
-    tap?.forgetDigits()
+    tap?.moved()
     guard app.bundleIdentifier == "com.tencent.xinWeChat", let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else {
       gate.clicked(inSearch: false)
       return

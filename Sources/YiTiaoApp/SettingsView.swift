@@ -160,7 +160,7 @@ struct SettingsView: View {
     Section {
       Toggle(isOn: $model.autoOpens) {
         Text("开始打字时自动打开")
-        Text("在勾选的软件里一打字，浮条就出来。这句不想译就按 esc，字会放回输入框，之后按快捷键恢复。")
+        Text("在勾选的软件里一打中文，浮条就出来。这句不想译就按 esc，字会放回输入框。")
       }
       Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
         GridRow {

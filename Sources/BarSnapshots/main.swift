@@ -78,5 +78,4 @@ func auto(sends: Bool = false) -> BarSession {
 }
 s = auto(); s.textChanged(full, composing: false); await settle(); save("14-自动打开", s)
 s = auto(sends: true); s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
-s = auto(); s.escapePressed(); save("16-自动打开已暂停", s)
 s = auto(sends: true); bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)

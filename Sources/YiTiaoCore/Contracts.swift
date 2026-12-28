@@ -88,6 +88,8 @@ public struct TargetLanguage: Codable, Equatable, Hashable, Identifiable, Sendab
   public var name: String
   public var id: String { code }
   public init(code: String, name: String) { self.code = code; self.name = name }
+  /// 两句之间要不要空一格。
+  public var spacesSentences: Bool { code != "ja" }
   public static let english = TargetLanguage(code: "en", name: "英文")
   public static let all: [TargetLanguage] = [
     english, .init(code: "ja", name: "日文"), .init(code: "ko", name: "韩文"), .init(code: "fr", name: "法文"),
