@@ -4,7 +4,11 @@ import Synchronization
 
 /// 判断一个按键该放行、该叫出浮条，还是先存着。
 nonisolated package struct TypingFilter: Sendable {
-  package enum Verdict: Equatable, Sendable { case pass, start, hold, swallow, returned, search, escaped }
+  package enum Verdict: Equatable, Sendable {
+    case pass, start, hold, swallow, returned, search, escaped
+    /// 按下是译条补打的，抬起也要换成补打的。
+    case finish
+  }
 
   /// 现在打字该不该叫出浮条。
   package var isArmed = false
@@ -16,7 +20,7 @@ nonisolated package struct TypingFilter: Sendable {
   /// 上一个动作是填入译文，中间没按过别的键。
   private var justFilled = false
   package private(set) var followsFill = false
-  /// 按下已存起来、还没抬起的键，抬起要跟着存。
+  /// 按下已存起来、还没抬起的键。还在存就跟着存，已经补打出去了就补打抬起。
   private var typed: Set<Int64> = []
 
   package init() {}
@@ -33,7 +37,9 @@ nonisolated package struct TypingFilter: Sendable {
       typed.insert(key)
       return .hold
     }
-    guard isDown else { typed.remove(key); return .pass }
+    guard isDown else { return typed.remove(key) != nil ? .finish : .pass }
+    // 又按了一次，说明上次的抬起没经过这里。
+    if !isRepeat { typed.remove(key) }
     shiftAlone = false
     let before = digits
     digits = ""
@@ -53,7 +59,7 @@ nonisolated package struct TypingFilter: Sendable {
       digits = before
       isHolding = true
       isArmed = false
-      typed = [key]
+      typed.insert(key)
       return .start
     }
     if key == 53 { _ = guess.pressed(key: key, character: character, isModified: false); return .escaped }
@@ -61,6 +67,8 @@ nonisolated package struct TypingFilter: Sendable {
     return isReturn ? .returned : .pass
   }
 
+  /// 不再监听了，补打过按下、还没抬起的键交出去处理。
+  package mutating func takeTyped() -> Set<Int64> { defer { typed = [] }; return typed }
   package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
   package mutating func holdAgain() { isHolding = true; isArmed = false }
   /// 按着 ⇧ 又按了别的修饰键。
@@ -194,6 +202,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     // 先不再接管，再放字：拆除前还有一小段时间，那时打的字不能再存下来。
     state.withLock { $0.filter.isArmed = false; $0.stopped = true }
     release()
+    HeldKeys.lift(state.withLock { $0.filter.takeTyped() })
   }
 
   /// 补打的副本带着标记，再经过这里时要放行。
@@ -226,7 +235,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let (verdict, hold, digits, followsFill) = state.withLock { s in
       let verdict = s.filter.verdict(key: key, character: character, flags: flags, isDown: isDown, isRepeat: isRepeat)
       if verdict == .start { s.hold += 1; s.recent = []; s.isRecording = true }
-      if verdict == .pass, s.isRecording { s.recent += copy.events }
+      if verdict == .pass || verdict == .finish, s.isRecording { s.recent += copy.events }
       if verdict == .start || verdict == .hold { s.held += copy.events }
       return (verdict, s.hold, s.filter.digits, s.filter.followsFill)
     }
@@ -235,6 +244,9 @@ nonisolated package final class TypingTap: @unchecked Sendable {
       if isDown, let character, ("a"..."z").contains(character), flags.isDisjoint(with: [.maskCommand, .maskControl]) { tell(.letterPassed) }
       return false
     case .hold, .swallow: return true
+    case .finish:
+      copy.events.forEach { $0.post(tap: .cgSessionEventTap) }
+      return true
     case .returned: tell(.returned); return false
     case .search: tell(.search); return false
     case .escaped: tell(.escaped); return false

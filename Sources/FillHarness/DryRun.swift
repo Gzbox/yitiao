@@ -293,6 +293,18 @@ final class DryRun {
     _ = g.shiftChanged(isDown: true); g.moved()
     equal(g.shiftChanged(isDown: false), false, "按着 ⇧ 点鼠标是选字，不是切换")
 
+    // 补打过按下的键，抬起也要补打，否则系统一直以为它没松开，输入法的 ⇧ 就失灵。
+    var t = TypingFilter(); t.isArmed = true
+    equal(down(&t, 45, "n"), .start, "存下第一个字母")
+    equal(down(&t, 34, "i"), .hold, "存下第二个字母")
+    t.stopHolding()
+    equal(t.verdict(key: 45, character: plain("n"), flags: [], isDown: false, isRepeat: false), .finish, "补打之后才抬起，抬起也补打")
+    equal(t.verdict(key: 45, character: plain("n"), flags: [], isDown: false, isRepeat: false), .pass, "只补一次")
+    equal(t.takeTyped(), [34], "不再监听时，还按着的键交出去补抬起")
+    equal(t.takeTyped(), [], "只交一次")
+    equal(down(&t, 0, "a"), .pass, "没接管的键")
+    equal(t.verdict(key: 0, character: plain("a"), flags: [], isDown: false, isRepeat: false), .pass, "没补打过的，抬起照常放行")
+
     equal(CaretLocator.usable(CGRect(x: 1543, y: 835, width: 0, height: 28), mainDisplayHeight: 982), CGRect(x: 1543, y: 119, width: 0, height: 28), "光标坐标换算")
     equal(CaretLocator.usable(CGRect(x: 0, y: 982, width: 0, height: 0), mainDisplayHeight: 982), nil, "零高度的假光标不用")
     let suite = "yitiao.dryrun.\(ProcessInfo.processInfo.processIdentifier)", store = UserDefaults(suiteName: suite)!
@@ -349,6 +361,14 @@ final class DryRun {
     var g = ReturnKeyFilter(releaseAt: now + .seconds(1), mode: .queue, bounceUntil: now + .milliseconds(80))
     equal(press(&g, 36, 30), .swallow, "按键抖动不算又按一次")
     equal(press(&g, 36, down: false, 40), .swallow, "没放行的按下，抬起也不放行")
+    // 补打完才抬起。
+    var slow = ReturnKeyFilter(releaseAt: now + .seconds(1), mode: .queue)
+    equal(press(&slow, 36), .hold, "存一次回车"); equal(press(&slow, 45), .hold, "存后面的字")
+    slow.holdsTyping = false; slow.releaseAt = now
+    equal(press(&slow, 36, down: false), .finish, "回车补打之后才抬起，抬起也补打")
+    equal(slow.typed, [45], "还等着这个键抬起")
+    slow.forget([45])
+    equal(press(&slow, 45, down: false), .pass, "按下没补打出去的，抬起照常放行")
     for mode in [ReturnMode.swallow, .holdTyping] {
       var h = ReturnKeyFilter(releaseAt: now + .seconds(1), held: [36], mode: mode)
       equal(press(&h, 36, down: false), .pass, "\(mode)：第一下的抬起都要放行")

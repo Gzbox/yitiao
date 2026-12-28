@@ -35,8 +35,8 @@ nonisolated package struct ReturnKeyFilter: Sendable {
   private var queuesReturn: Bool
   /// 按键偶尔会抖一下，刚按过就又来一次的不算。
   private let bounceUntil: ContinuousClock.Instant?
-  /// 按下已存起来、还没抬起的键，抬起要跟着存。
-  private var typed: Set<Int64> = []
+  /// 按下已存起来、还没抬起的键。还在存就跟着存，已经补打出去了就补打抬起。
+  package private(set) var typed: Set<Int64> = []
 
   package init(
     releaseAt: ContinuousClock.Instant, held: Set<Int64> = [], mode: ReturnMode = .swallow, bounceUntil: ContinuousClock.Instant? = nil
@@ -45,15 +45,24 @@ nonisolated package struct ReturnKeyFilter: Sendable {
     holdsTyping = mode == .holdTyping; queuesReturn = mode == .queue
   }
 
-  package enum Verdict: Equatable, Sendable { case pass, swallow, hold }
+  package enum Verdict: Equatable, Sendable {
+    case pass, swallow, hold
+    /// 按下存过，抬起要换成补打的。
+    case finish
+  }
+
+  /// 这些键的按下没有补打，抬起照常放行。
+  package mutating func forget(_ keys: Set<Int64>) { typed.subtract(keys) }
 
   /// 没看过译文时回车只吃不存：补打出来会把没看过的内容发出去。带 ⌘ 或 ⌃ 的放行，用户随时能切走。
   package mutating func verdict(
     key: Int64, isDown: Bool, isRepeat: Bool, isShortcut: Bool, at now: ContinuousClock.Instant
   ) -> Verdict {
+    // 又按了一次，说明上次的抬起没经过这里。
+    if isDown, !isRepeat { typed.remove(key) }
     if Self.keys.contains(key) {
       if !isRepeat, delivered.remove(key) != nil, !isDown { held.remove(key); return .pass }
-      if !isDown, typed.remove(key) != nil { return now < releaseAt ? .hold : .pass }
+      if !isDown, typed.remove(key) != nil { return holdsTyping && now < releaseAt ? .hold : .finish }
       if isDown, queuesReturn, !isRepeat, now < releaseAt, bounceUntil.map({ now >= $0 }) ?? true {
         queuesReturn = false
         holdsTyping = true
@@ -63,8 +72,9 @@ nonisolated package struct ReturnKeyFilter: Sendable {
       }
       return swallows(key: key, isDown: isDown, isRepeat: isRepeat, at: now) ? .swallow : .pass
     }
-    guard holdsTyping, now < releaseAt else { return .pass }
-    if !isDown { return typed.remove(key) != nil ? .hold : .pass }
+    let isHolding = holdsTyping && now < releaseAt
+    if !isDown { return typed.remove(key) == nil ? .pass : isHolding ? .hold : .finish }
+    guard isHolding else { return .pass }
     guard !isShortcut else { return .pass }
     typed.insert(key)
     return .hold
@@ -85,6 +95,7 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
   private struct State {
     var filter: ReturnKeyFilter; var looseSince: ContinuousClock.Instant?; var revived = 0
     var typing: [CGEvent] = []
+    var isReplaying = false, isGone = false
   }
   private let state: Mutex<State>
   /// 只在 init 里、线程启动之前写一次。
@@ -115,6 +126,7 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
     state.withLock { s in
       s.filter.releaseAt = .now + delay
       s.filter.holdsTyping = false
+      for event in s.typing where event.type == .keyDown { s.filter.forget([event.getIntegerValueField(.keyboardEventKeycode)]) }
       s.typing = []
     }
   }
@@ -125,15 +137,25 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
       let batch = state.withLock { s in
         let batch = s.typing
         s.typing = []
+        s.isReplaying = !batch.isEmpty
         if batch.isEmpty { s.filter.holdsTyping = false; s.filter.releaseAt = .now }
         return Batch(events: batch)
       }.events
-      if batch.isEmpty { return }
+      if batch.isEmpty { liftIfGone(); return }
       for event in batch {
         event.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
         event.post(tap: .cgSessionEventTap)
       }
     }
+  }
+
+  /// 监听拆掉以后就等不到硬件的抬起了，还按着的先替它补上。
+  private func liftIfGone() {
+    HeldKeys.lift(state.withLock { s -> Set<Int64> in
+      guard s.isGone, !s.isReplaying, s.typing.isEmpty else { return [] }
+      defer { s.filter.forget(s.filter.typed) }
+      return s.filter.typed
+    })
   }
 
   private struct Batch: @unchecked Sendable { let events: [CGEvent] }
@@ -154,11 +176,20 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     let isShortcut = !event.flags.isDisjoint(with: [.maskCommand, .maskControl])
     let copy = Batch(events: event.copy().map { [$0] } ?? [])
-    return state.withLock { s in
+    let (verdict, posts) = state.withLock { s in
       let verdict = s.filter.verdict(key: key, isDown: type == .keyDown, isRepeat: isRepeat, isShortcut: isShortcut, at: .now)
-      if verdict == .hold { s.typing += copy.events }
-      return verdict != .pass
+      // 按下还排着队没补打，抬起要排在它后面。
+      let posts = verdict == .finish && !s.isReplaying && s.typing.isEmpty
+      if verdict == .hold || (verdict == .finish && !posts) { s.typing += copy.events }
+      return (verdict, posts)
     }
+    if posts {
+      for event in copy.events {
+        event.setIntegerValueField(.eventSourceUserData, value: Stroke.replayMark)
+        event.post(tap: .cgSessionEventTap)
+      }
+    }
+    return verdict != .pass
   }
 
   private func run() {
@@ -167,6 +198,8 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
     defer {
       CGEvent.tapEnable(tap: tap, enable: false)
       CFMachPortInvalidate(tap)
+      state.withLock { $0.isGone = true }
+      liftIfGone()
     }
     guard let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
     CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
@@ -177,9 +210,10 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
     state.withLock { s in
       let now = ContinuousClock.now
       guard now >= s.filter.releaseAt else { return false }
-      if s.filter.held.isEmpty { return true }
+      let waiting = s.filter.held.union(s.filter.typed)
+      if waiting.isEmpty { return true }
       // 过了时间只剩“吃掉按着没放的那一下”，新按的回车已经放行。抬起事件可能丢失，所以以物理按键为准。
-      let stillDown = s.filter.held.contains { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
+      let stillDown = waiting.contains { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
       if stillDown { s.looseSince = nil; return now >= s.filter.releaseAt + .seconds(10) }
       let since = s.looseSince ?? now
       s.looseSince = since

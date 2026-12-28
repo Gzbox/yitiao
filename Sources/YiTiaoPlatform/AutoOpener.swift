@@ -25,6 +25,7 @@ public final class AutoOpener: NSObject {
   }
 
   public func start() {
+    HeldKeys.liftLeftovers()
     frontApp = NSWorkspace.shared.frontmostApplication
     gate.currentApp = frontApp.flatMap(identify)
     NSWorkspace.shared.notificationCenter.addObserver(
