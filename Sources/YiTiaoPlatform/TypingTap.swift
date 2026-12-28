@@ -122,10 +122,12 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     /// 没接管的字母，可能正在原来的软件里打拼音。
     case letterPassed
   }
-  private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var recent: [CGEvent] = []; var isRecording = false; var stopped = false; var revived = 0 }
+  private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var recent: [CGEvent] = []; var isRecording = false; var keepsLast = false; var stopped = false; var revived = 0 }
   private struct Batch: @unchecked Sendable { let events: [CGEvent] }
 
   private let state = Mutex(State())
+  /// 取出和打出去要一口气做完：主线程和监听线程都会放字，不能互相插队。
+  private let posting = Mutex(())
   private let holdLimit: Duration
   private let onEvent: @MainActor @Sendable (Event) -> Void
   /// 只在 init 里、线程启动之前写一次。
@@ -156,18 +158,43 @@ nonisolated package final class TypingTap: @unchecked Sendable {
 
   /// 把存着的字按原顺序打出去，落到此刻有键盘的地方。
   package func release() {
-    while true {
-      // 补打期间用户还在打的字接着存，直到一个不剩才放开，先后顺序才不会乱。
+    state.withLock { $0.keepsLast = false }
+    // 补打期间用户还在打的字接着存，直到一个不剩才放开，先后顺序才不会乱。
+    while drain() {}
+  }
+
+  /// 同上，但最新的一个字母先留着，过了 wait 再放。这期间又打了字母，就放出前一个、留下新的。
+  package func release(keepingLastFor wait: Duration) {
+    let hold = state.withLock { s in s.keepsLast = true; return s.hold }
+    _ = drain()
+    let stillKeeping: @Sendable (TypingTap) -> Bool = { tap in tap.state.withLock { $0.hold == hold && $0.keepsLast } }
+    after(wait) { tap in
+      guard stillKeeping(tap) else { return }
+      // 先放这个字母，等候选出来再放后面选词的空格。挨着放的话，上屏的是原样字母。
+      _ = tap.drain(withLastLetter: true)
+      tap.after(.milliseconds(40)) { if stillKeeping($0) { $0.release() } }
+    }
+  }
+
+  /// 放出一批。没有可放的返回 false。
+  private func drain(withLastLetter: Bool = false) -> Bool {
+    posting.withLock { _ in
       let batch = state.withLock { s in
-        let batch = Batch(events: s.held)
-        s.held = []
+        let count = s.keepsLast ? min(s.held.count, Self.countBeforeLastLetter(s.held) + (withLastLetter ? 1 : 0)) : s.held.count
+        let batch = Batch(events: Array(s.held.prefix(count)))
+        s.held.removeFirst(count)
         if s.isRecording { s.recent += batch.events }
-        if batch.events.isEmpty { s.filter.stopHolding() }
+        if batch.events.isEmpty, !s.keepsLast { s.filter.stopHolding() }
         return batch
       }
-      if batch.events.isEmpty { return }
-      for event in batch.events { HeldKeys.replay(event) }
+      batch.events.forEach(HeldKeys.replay)
+      return !batch.events.isEmpty
     }
+  }
+
+  /// 最后一个字母之前有几个事件。字母后面的空格、退格要跟着它走，所以一起留下。没有字母就全放。
+  package static func countBeforeLastLetter(_ events: [CGEvent]) -> Int {
+    events.lastIndex { $0.type == .keyDown && character(of: $0).map { ("a"..."z").contains($0) } == true } ?? events.count
   }
 
   /// 浮条确认在打拼音了，之前打的不用再留。
@@ -178,6 +205,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let hold = state.withLock { s in
       s.held = s.recent + s.held
       s.recent = []
+      s.keepsLast = false
       s.isRecording = !goingBack
       var stillDown: Set<Int64> = []
       for event in s.held {
@@ -195,10 +223,13 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   package func moved() { state.withLock { $0.filter.moved() } }
 
   private func watch(_ hold: Int) {
-    let (seconds, atto) = holdLimit.components
+    after(holdLimit) { tap in if tap.state.withLock({ $0.hold == hold && $0.filter.isHolding }) { tap.release() } }
+  }
+
+  private func after(_ wait: Duration, _ body: @escaping @Sendable (TypingTap) -> Void) {
+    let (seconds, atto) = wait.components
     DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { [weak self] in
-      guard let self, state.withLock({ $0.hold == hold && $0.filter.isHolding }) else { return }
-      release()
+      if let self { body(self) }
     }
   }
 
@@ -236,18 +267,21 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     let character = Self.character(of: event), isDown = type == .keyDown
     let copy = Batch(events: Self.marked(event).map { [$0] } ?? [])
-    let (verdict, hold, digits, followsFill) = state.withLock { s in
+    let (verdict, hold, digits, followsFill, keepsLast) = state.withLock { s in
       let verdict = s.filter.verdict(key: key, character: character, flags: flags, isDown: isDown, isRepeat: isRepeat)
       if verdict == .start { s.hold += 1; s.recent = []; s.isRecording = true }
       if verdict == .pass || verdict == .finish, s.isRecording { s.recent += copy.events }
       if verdict == .start || verdict == .hold { s.held += copy.events }
-      return (verdict, s.hold, s.filter.digits, s.filter.followsFill)
+      return (verdict, s.hold, s.filter.digits, s.filter.followsFill, s.keepsLast)
     }
     switch verdict {
     case .pass:
       if isDown, let character, ("a"..."z").contains(character), flags.isDisjoint(with: [.maskCommand, .maskControl]) { tell(.letterPassed) }
       return false
-    case .hold, .swallow: return true
+    case .hold:
+      if keepsLast { _ = drain() }
+      return true
+    case .swallow: return true
     case .finish:
       copy.events.forEach(HeldKeys.replay)
       return true

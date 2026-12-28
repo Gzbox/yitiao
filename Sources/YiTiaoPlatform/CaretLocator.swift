@@ -100,7 +100,7 @@ package final class CaretMemory {
   }
 
   /// 当前输入法正显示着的候选窗。只看窗口位置，不看内容。
-  static func candidateWindow() -> CGRect? {
+  package static func candidateWindow() -> CGRect? {
     guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
           let property = TISGetInputSourceProperty(source, kTISPropertyBundleID) else { return nil }
     let id = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue() as String

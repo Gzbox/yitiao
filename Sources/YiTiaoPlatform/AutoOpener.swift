@@ -152,7 +152,10 @@ public final class AutoOpener: NSObject {
   private func open(after digits: String, followsFill: Bool) async {
     guard let tap else { return }
     // 无论开没开成，存着的字都要放出去：开成了进浮条，没开成回到原来的地方。
-    defer { tap.release(); refresh() }
+    // 键盘到了浮条约 0.23 秒后，输入法才收到“旧输入框停用”，会把候选窗关掉，要再来一个字母才重新出来。
+    // 要是那时词已经打完，按空格上屏的就是原样字母。所以最后一个字母等它过去再放。
+    var isOpen = false
+    defer { if isOpen { tap.release(keepingLastFor: .milliseconds(270)) } else { tap.release() }; refresh() }
     guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)),
           Self.mayBeTyping(in: app.processIdentifier) else { return }
     session.openAutomatically(after: digits, followsFill: followsFill)
@@ -161,6 +164,7 @@ public final class AutoOpener: NSObject {
     guard NSApp.keyWindow != nil else { session.close(); return }
     // 键盘交接是异步的，没有公开接口能查何时完成。太早补打，头一个字母会落进聊天框。
     await pause(.milliseconds(40))
+    isOpen = true
   }
 
   private func clicked() {

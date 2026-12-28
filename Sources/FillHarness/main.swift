@@ -16,6 +16,8 @@ func quit(_ message: String, code: Int32) -> Never {
 var count = 20
 /// 没人在电脑前时用：不等人点，自己把测试窗口提到最前面。
 var isUnattended = false
+/// 自动打开只测“打短词”。
+var onlyShort = false
 var scenarios = Scenario.allCases
 var rest = CommandLine.arguments.dropFirst()
 var mode = "real"
@@ -35,6 +37,7 @@ while let flag = rest.popFirst() {
   case "--dry-run": mode = "dry"
   case "--auto-open": mode = "auto"
   case "--unattended": isUnattended = true
+  case "--short": onlyShort = true
   case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"
@@ -53,7 +56,7 @@ case "dry":
 case "auto":
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  Task { exit(await AutoOpenTest(count: count).run()) }
+  Task { exit(await AutoOpenTest(count: count, onlyShort: onlyShort).run()) }
   app.run()
 case "read":
   DryRun.printPasteboard(named: argument)
