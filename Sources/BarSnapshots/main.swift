@@ -30,6 +30,12 @@ final class FakePresenter: BarPresenter {
   func hide() { session?.keyboardLost() }
 }
 
+// 演示视频的逐帧图片，见 scripts/make-demo.sh。
+if let flag = CommandLine.arguments.firstIndex(of: "--demo"), flag + 1 < CommandLine.arguments.count {
+  try await Demo().render(to: URL(filePath: CommandLine.arguments[flag + 1]))
+  exit(0)
+}
+
 let bridge = FakeBridge(), translator = FakeTranslator(), presenter = FakePresenter()
 var timing = BarSession.Timing(); timing.debounce = .milliseconds(1); timing.copiedNotice = .seconds(60)
 let full = "明天下午的会能不能改到周四", part = "明天下午的会"

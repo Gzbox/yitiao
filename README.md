@@ -15,6 +15,12 @@ Mac 上的边写边译浮条。用你自己的中文输入法打字，上面实�
 
 > 早期版本，还在试用打磨中。
 
+## 看看效果
+
+https://github.com/user-attachments/assets/1afb9190-0dcb-4a15-a099-3e6daab858d6
+
+<sub>画面由译条的真实界面生成，译文是系统翻译的原样结果，聊天是虚构的。演示里已经打开了“自动打开”。</sub>
+
 ## 用法
 
 | 想做什么 | 怎么做 |
@@ -87,6 +93,7 @@ swift run FillHarness --dry-run         # 用假的目标软件演练，不碰�
 swift run FillHarness --count 20        # 在自己的测试窗口里发真按键，期间别动电脑
 swift run FillHarness --auto-open       # 同上，测“一打字就打开”，经过当前输入法
 swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
+./scripts/make-demo.sh                  # 重新生成演示视频，需要 ffmpeg
 ```
 
 ## 致谢

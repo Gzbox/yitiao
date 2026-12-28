@@ -19,8 +19,12 @@ public enum BarSnapshot {
     window.isReleasedWhenClosed = false
     window.contentView = desk
     window.makeFirstResponder(bar.input)
-    desk.layoutSubtreeIfNeeded()
+    return capture(desk, scale: scale)?.representation(using: .png, properties: [:])
+  }
 
+  /// 把一个已经放进窗口的视图画成位图。
+  static func capture(_ desk: NSView, scale: CGFloat) -> NSBitmapImageRep? {
+    desk.layoutSubtreeIfNeeded()
     let size = desk.bounds.size
     guard let bitmap = NSBitmapImageRep(
       bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale), bitsPerSample: 8,
@@ -29,9 +33,9 @@ public enum BarSnapshot {
     bitmap.size = size
     // 先画一遍，标签的内部子视图这时才会建出来。
     desk.cacheDisplay(in: desk.bounds, to: bitmap)
-    hideDuplicateLabels(in: bar)
+    hideDuplicateLabels(in: desk)
     desk.cacheDisplay(in: desk.bounds, to: bitmap)
-    return bitmap.representation(using: .png, properties: [:])
+    return bitmap
   }
 
   /// macOS 27 的标签离屏时会自己画一遍、内部子视图再画一遍，颜色变深一倍。只在截图里去掉一份。
