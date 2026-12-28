@@ -332,13 +332,22 @@ final class DryRun {
     var f = ReturnKeyFilter(releaseAt: now + .seconds(1), held: [36], mode: .queue, bounceUntil: now + .milliseconds(80))
     equal(press(&f, 36, again: true, 100), .swallow, "第一下还按着，连发吃掉")
     equal(press(&f, 45, 100), .pass, "没按第二下回车时，打字照常")
-    equal(press(&f, 36, down: false, 120), .swallow, "第一下的抬起吃掉")
+    equal(press(&f, 36, down: false, 120), .pass, "第一下的抬起放行，否则系统会把第二下也送给译条")
+    equal(f.held, [], "放行后不再算按着")
     equal(press(&f, 36), .hold, "第二下存起来")
     equal(press(&f, 36, down: false), .hold, "它的抬起也存着")
     equal(press(&f, 45), .hold, "后面打的字排在它后面")
     equal(press(&f, 36, 300), .swallow, "多按几下只算一次")
     var g = ReturnKeyFilter(releaseAt: now + .seconds(1), mode: .queue, bounceUntil: now + .milliseconds(80))
     equal(press(&g, 36, 30), .swallow, "按键抖动不算又按一次")
+    equal(press(&g, 36, down: false, 40), .swallow, "没放行的按下，抬起也不放行")
+    for mode in [ReturnMode.swallow, .holdTyping] {
+      var h = ReturnKeyFilter(releaseAt: now + .seconds(1), held: [36], mode: mode)
+      equal(press(&h, 36, down: false), .pass, "\(mode)：第一下的抬起都要放行")
+      equal(press(&h, 36), .swallow, "\(mode)：再按的吃掉"); equal(press(&h, 36, down: false), .swallow, "\(mode)：它的抬起也吃掉")
+    }
+    var late = ReturnKeyFilter(releaseAt: now + .seconds(1), held: [36], mode: .queue)
+    equal(press(&late, 36, down: false, 1500), .pass, "按住很久才松开，也放行"); equal(press(&late, 36, 1600), .pass, "之后再按照常")
 
     let rig = Rig()
     equal(await rig.fill("Hello", reviewed: true).0, .filled, "填入")

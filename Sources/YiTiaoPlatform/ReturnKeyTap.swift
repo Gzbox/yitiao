@@ -25,6 +25,9 @@ nonisolated package struct ReturnKeyFilter: Sendable {
   package var releaseAt: ContinuousClock.Instant
   /// 按下被吃掉、还没抬起的键。它的连发和抬起也要吃掉，否则用户按住不放时，放开拦截的瞬间就漏进去了。
   package private(set) var held: Set<Int64>
+  /// 开始拦之前就按下的键，它的按下已经交给了译条。抬起必须放行，系统会送回给译条，不会漏进目标软件。
+  /// 吃掉的话，系统以为它还按着，下一次按同一个键也会送给译条：用户再按回车就没反应，要按第三下。
+  private var delivered: Set<Int64>
 
   /// 替用户发送的那半秒里，他多半已经在打下一句。先存着，免得落进聊天框、混进要发的内容。
   package var holdsTyping: Bool
@@ -38,7 +41,7 @@ nonisolated package struct ReturnKeyFilter: Sendable {
   package init(
     releaseAt: ContinuousClock.Instant, held: Set<Int64> = [], mode: ReturnMode = .swallow, bounceUntil: ContinuousClock.Instant? = nil
   ) {
-    self.releaseAt = releaseAt; self.held = held; self.bounceUntil = bounceUntil
+    self.releaseAt = releaseAt; self.held = held; delivered = held; self.bounceUntil = bounceUntil
     holdsTyping = mode == .holdTyping; queuesReturn = mode == .queue
   }
 
@@ -49,6 +52,7 @@ nonisolated package struct ReturnKeyFilter: Sendable {
     key: Int64, isDown: Bool, isRepeat: Bool, isShortcut: Bool, at now: ContinuousClock.Instant
   ) -> Verdict {
     if Self.keys.contains(key) {
+      if !isRepeat, delivered.remove(key) != nil, !isDown { held.remove(key); return .pass }
       if !isDown, typed.remove(key) != nil { return now < releaseAt ? .hold : .pass }
       if isDown, queuesReturn, !isRepeat, now < releaseAt, bounceUntil.map({ now >= $0 }) ?? true {
         queuesReturn = false
