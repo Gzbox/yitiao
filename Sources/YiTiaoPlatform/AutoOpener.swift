@@ -55,7 +55,7 @@ public final class AutoOpener: NSObject {
 
   @objc private func appActivated(_ notification: Notification) {
     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(); tap?.moved() }
+    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(); tap?.moved(); session.fieldTouched() }
     frontApp = app
     // 打开自己的设置窗口时，状态图标仍显示刚才那个软件的状态。
     if app?.processIdentifier != ownPID { gate.currentApp = app.flatMap(identify) }
@@ -76,14 +76,20 @@ public final class AutoOpener: NSObject {
       stop()
       if let clicks { NSEvent.removeMonitor(clicks) }
       clicks = nil
+      session.watchField(false)
       return
     }
     if tap == nil { tap = TypingTap { [weak self] in self?.handle($0) } }
     if clicks == nil {
-      clicks = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
-        MainActor.assumeIsolated { self?.clicked() }
+      clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+        let isLeft = event.type == .leftMouseDown
+        MainActor.assumeIsolated {
+          self?.session.fieldTouched()
+          if isLeft { self?.clicked() }
+        }
       }
     }
+    session.watchField(tap != nil && clicks != nil)
     if !isClosed, !isProbing { tap?.settle() }
     // 没打完就关了浮条，那几个字母不会留在原来的软件里。
     if isClosed, lastPhase == .editing || lastPhase == .detached { tap?.moved() }
@@ -92,7 +98,10 @@ public final class AutoOpener: NSObject {
   }
 
   private func handle(_ event: TypingTap.Event) {
+    // 键盘不在浮条上，按键就落进了原来的输入框。单独一下回车不会添字，不算。
+    if !session.hasKeyboard, [.letterPassed, .keyPassed, .search, .escaped].contains(event) { session.fieldTouched() }
     switch event {
+    case .keyPassed: break
     case .started(let digits, let followsFill): Task { await open(after: digits, followsFill: followsFill) }
     // 键盘在浮条上时，切换的是浮条自己那份中英文状态。
     case .modeToggled:
@@ -121,6 +130,7 @@ public final class AutoOpener: NSObject {
   private func handBack() {
     guard let tap else { return }
     tap.reclaim(goingBack: true)
+    session.fieldTouched()
     gate.startedEnglish()
     isHandingBack = true
     Task {
@@ -156,7 +166,7 @@ public final class AutoOpener: NSObject {
     // 键盘到了浮条约 0.23 秒后，输入法才收到“旧输入框停用”，会把候选窗关掉，要再来一个字母才重新出来。
     // 要是那时词已经打完，按空格上屏的就是原样字母。所以最后一个字母等它过去再放。
     var isOpen = false
-    defer { if isOpen { tap.release(keepingLastFor: .milliseconds(270)) } else { tap.release() }; refresh() }
+    defer { if isOpen { tap.release(keepingLastFor: .milliseconds(270)) } else { session.fieldTouched(); tap.release() }; refresh() }
     guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)),
           Self.mayBeTyping(in: app.processIdentifier) else { return }
     session.openAutomatically(after: digits, followsFill: followsFill)

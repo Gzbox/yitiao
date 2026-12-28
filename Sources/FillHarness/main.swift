@@ -4,6 +4,7 @@ import YiTiaoPlatform
 let usage = """
   用法：FillHarness [--count N] [--scenario all|empty|replace|double-return|fill-then-return|focus-lost|image-clipboard|bring-in]
         FillHarness --auto-open [--count N]    测试“一打字就打开”：真按键、真输入法，在自己的测试窗口里
+        FillHarness --terminal [--count N]     在新开的 iTerm2 窗口里测试直接发送
         FillHarness --dry-run    只跑不抢焦点、不发按键、不碰通用剪贴板的检查
   退出码：0 全部通过，1 有失败，2 没法开始，3 被打断
   """
@@ -22,6 +23,8 @@ var scenarios = Scenario.allCases
 var rest = CommandLine.arguments.dropFirst()
 var mode = "real"
 var argument = ""
+var terminalCommand: String?
+var terminalTexts: [String] = []
 /// “1/3” 表示只跑三份里的第一份，几份可以同时跑。
 var part: [Int] = []
 while let flag = rest.popFirst() {
@@ -36,6 +39,9 @@ while let flag = rest.popFirst() {
     scenarios = [one]
   case "--dry-run": mode = "dry"
   case "--auto-open": mode = "auto"
+  case "--terminal": mode = "terminal"
+  case "--command": terminalCommand = rest.popFirst()
+  case "--text": terminalTexts += [rest.popFirst() ?? ""]
   case "--unattended": isUnattended = true
   case "--short": autoPart = .short
   case "--send": autoPart = .send
@@ -60,6 +66,11 @@ case "auto":
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
   Task { exit(await AutoOpenTest(count: count, part: autoPart).run()) }
+  app.run()
+case "terminal":
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
+  Task { exit(await TerminalTest(count: count, command: terminalCommand, texts: terminalTexts).run()) }
   app.run()
 case "read":
   DryRun.printPasteboard(named: argument)

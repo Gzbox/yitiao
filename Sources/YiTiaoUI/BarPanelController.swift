@@ -5,6 +5,7 @@ import YiTiaoCore
 /// 浮条窗口：显示位置、键盘焦点。
 public final class BarPanelController: BarPresenter {
   private static let offsetKey = "YiTiao.barOffset."
+  private static let fade: TimeInterval = 0.12
 
   let panel: BarPanel
   let view: BarView
@@ -17,6 +18,9 @@ public final class BarPanelController: BarPresenter {
   private var isHiding = false
   /// 键盘已经还了，画面还留着。
   private var isAside = false
+  /// 正在淡出。每次开始或打断都换一个号，过期的收尾不算数。
+  private var isLeaving = false
+  private var leaving = 0
 
   public convenience init(session: BarSession) { self.init(session: session, defaults: .standard) }
 
@@ -44,7 +48,7 @@ public final class BarPanelController: BarPresenter {
   public func show(near target: Target?, takingKeyboard: Bool) {
     comeBack()
     prepare(near: target)
-    panel.alphaValue = session.isProbing ? 0 : 1
+    setAlpha(session.isProbing ? 0 : 1)
     // 本程序没有激活，普通的 orderFront 不保证能盖住别人的窗口。
     panel.orderFrontRegardless()
     guard takingKeyboard else { return }
@@ -63,10 +67,10 @@ public final class BarPanelController: BarPresenter {
 
   public func hide() {
     guard panel.isVisible, !isHiding else { return }
+    if isAside { fadeOut(); return }
     isHiding = true
     panel.orderOut(nil)
     isHiding = false
-    comeBack()
     view.input.backToChinese()
     // session 总是先改 phase 再调 hide，所以这里上报不会被当成“点了别处”。
     session.keyboardLost()
@@ -84,11 +88,45 @@ public final class BarPanelController: BarPresenter {
     panel.orderFrontRegardless()
     isHiding = false
     session.keyboardLost()
+    if !coveringInput { fadeOut() }
+  }
+
+  /// 键盘已经还了，画面淡出去。硬切会让人觉得闪了一下。
+  private func fadeOut() {
+    guard !isLeaving else { return }
+    isLeaving = true
+    leaving += 1
+    let turn = leaving
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : Self.fade
+      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      panel.animator().alphaValue = 0
+    } completionHandler: { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.isLeaving, self.leaving == turn else { return }
+        self.isHiding = true
+        self.panel.orderOut(nil)
+        self.isHiding = false
+        self.comeBack()
+        self.view.input.backToChinese()
+      }
+    }
+  }
+
+  /// 直接设透明度拦不住进行中的淡出，要用零时长的动画顶掉它。
+  private func setAlpha(_ alpha: CGFloat) {
+    NSAnimationContext.runAnimationGroup { $0.duration = 0; panel.animator().alphaValue = alpha }
   }
 
   private func comeBack() {
     guard isAside else { return }
     isAside = false
+    if isLeaving {
+      isLeaving = false
+      leaving += 1
+      // 先保持看不见，等换好新内容再由 show 露面，否则会闪一下上一句。
+      setAlpha(0)
+    }
     panel.unstretch()
     panel.takesKeyboard = true
     panel.ignoresMouseEvents = false
@@ -106,7 +144,7 @@ public final class BarPanelController: BarPresenter {
     withObservationTracking {
       // 让出键盘后画面不跟着变，否则会冒出关闭按钮。
       if isAside { _ = session.phase } else { view.render() }
-      if panel.isVisible { panel.alphaValue = session.isProbing ? 0 : 1 }
+      if panel.isVisible, !isAside { setAlpha(session.isProbing ? 0 : 1) }
     } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
     }

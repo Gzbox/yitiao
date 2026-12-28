@@ -121,6 +121,8 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     case started(digits: String, followsFill: Bool), returned, search, escaped, modeToggled, capsToggled
     /// 没接管的字母，可能正在原来的软件里打拼音。
     case letterPassed
+    /// 没接管的其他按键。
+    case keyPassed
   }
   private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var recent: [CGEvent] = []; var isRecording = false; var keepsLast = false; var stopped = false; var revived = 0 }
   private struct Batch: @unchecked Sendable { let events: [CGEvent] }
@@ -223,7 +225,11 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   package func moved() { state.withLock { $0.filter.moved() } }
 
   private func watch(_ hold: Int) {
-    after(holdLimit) { tap in if tap.state.withLock({ $0.hold == hold && $0.filter.isHolding }) { tap.release() } }
+    after(holdLimit) { tap in
+      guard tap.state.withLock({ $0.hold == hold && $0.filter.isHolding }) else { return }
+      tap.release()
+      tap.tell(.keyPassed)
+    }
   }
 
   private func after(_ wait: Duration, _ body: @escaping @Sendable (TypingTap) -> Void) {
@@ -285,7 +291,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     }
     switch verdict {
     case .pass:
-      if isDown, let character, ("a"..."z").contains(character), flags.isDisjoint(with: [.maskCommand, .maskControl]) { tell(.letterPassed) }
+      if isDown, let character, ("a"..."z").contains(character), flags.isDisjoint(with: [.maskCommand, .maskControl]) { tell(.letterPassed) } else if isDown { tell(.keyPassed) }
       return false
     case .hold:
       if keepsLast { _ = drain() }

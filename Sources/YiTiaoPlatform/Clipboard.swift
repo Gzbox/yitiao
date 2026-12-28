@@ -147,8 +147,8 @@ package final class Clipboard {
     pasteboard.setString(text, forType: .string)
   }
 
-  /// 等目标软件把内容写进剪贴板。
-  package func waitForCopy(after before: Int, limit: Duration, poll: Duration) async -> Bool {
+  /// 等目标软件把内容写进剪贴板。已经知道会是什么字时传 isExpected，一对上就不再等。
+  package func waitForCopy(after before: Int, limit: Duration, poll: Duration, isExpected: ((String) -> Bool)? = nil) async -> Bool {
     let deadline = ContinuousClock.now + limit
     while pasteboard.changeCount == before {
       if ContinuousClock.now >= deadline { return false }
@@ -158,7 +158,8 @@ package final class Clipboard {
     let settled = ContinuousClock.now + .milliseconds(200)
     var last = pasteboard.changeCount
     repeat {
-      await pause(poll * 2)
+      if let isExpected, let text = pasteboard.string(forType: .string), isExpected(text) { return true }
+      await pause(.milliseconds(20))
       let count = pasteboard.changeCount
       if count == last, pasteboard.types?.isEmpty == false { break }
       last = count

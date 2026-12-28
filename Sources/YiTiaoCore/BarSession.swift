@@ -114,6 +114,10 @@ public final class BarSession {
     }
   }
 
+  /// 有人盯着目标输入框时，才能靠记忆知道它是空的。
+  public func watchField(_ on: Bool) { bridge.watchField(on) }
+  public func fieldTouched() { bridge.fieldTouched() }
+
   public var isFresh: Bool { !original.isEmpty && translationSource == original && !translation.isEmpty }
   public var canRestoreLast: Bool { last != nil && original.isEmpty && !isComposing }
 
@@ -452,7 +456,7 @@ public final class BarSession {
       return
     }
     let sending = returnSends && !untranslated
-    presenter?.stepAside(coveringInput: sending)
+    presenter?.stepAside(coveringInput: sending && bridge.checksBySelecting(in: target, replacingAll: replacingAll, erasing: erasing))
     let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     erasing = 0
     guard turn == generation else { return }

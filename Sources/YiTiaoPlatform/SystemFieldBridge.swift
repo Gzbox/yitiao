@@ -9,14 +9,15 @@ public final class SystemFieldBridge: FieldBridge {
     /// 等修饰键松开、键盘焦点回到目标软件的上限。
     package var readyLimit: Duration = .seconds(1)
     /// 一切就绪后再稳一小会儿。浮条隐藏后，系统把焦点交还给目标窗口是异步的，没有公开接口能查它何时完成。
-    package var focusSettle: Duration = .milliseconds(80)
-    package var afterSelectAll: Duration = .milliseconds(50)
+    /// 实测微信里一点不等也没有贴丢过，留 30 毫秒余量。
+    package var focusSettle: Duration = .milliseconds(30)
+    package var afterSelectAll: Duration = .milliseconds(20)
     package var copyLimit: Duration = .milliseconds(1200)
     package var fillLimit: Duration = .seconds(2)
     /// 译文被取走后至少这么久才恢复剪贴板，避免慢的软件贴进旧内容。
     package var restoreDelay: Duration = .seconds(1)
     package var returnTail: Duration = .milliseconds(300)
-    package var poll: Duration = .milliseconds(10)
+    package var poll: Duration = .milliseconds(5)
     /// 发送前读回核对的上限。读不到就不发。
     package var verifyLimit: Duration = .milliseconds(700)
     /// 按下发送后，等目标软件把框清空。
@@ -25,6 +26,8 @@ public final class SystemFieldBridge: FieldBridge {
     package var afterKnownSend: Duration = .milliseconds(40)
     /// 再读一次框里还有没有字。空框复制不出东西，只能等到时间，所以要短。
     package var sentCheckLimit: Duration = .milliseconds(250)
+    /// 终端里看着字从框里消失的上限。对方忙的时候画面会慢一点。
+    package var terminalSentLimit: Duration = .milliseconds(800)
     /// 发送后隔一小会儿才补打存着的字，让自动打开先准备好。
     package var beforeReplay: Duration = .milliseconds(50)
     package var afterPaste: Duration = .milliseconds(80)
@@ -40,6 +43,10 @@ public final class SystemFieldBridge: FieldBridge {
   public var onSend: (() -> Void)?
   /// 已确认回车真能发送的软件。用户可能把发送键改成了 ⌘↩，那时回车只是换行。
   private var returnKnownToSend: Set<String> = []
+  /// 刚替用户在这个软件里发送过，之后没有人动过它的输入框：框一定是空的，不用再全选核对。
+  private var emptied: pid_t?
+  /// 有人盯着输入框，一动就会来说。没人盯着时，上面的记忆不可信。
+  private var isWatched = false
   private let ownPID = ProcessInfo.processInfo.processIdentifier
 
   public convenience init() { self.init(pasteboard: .general) }
@@ -62,10 +69,27 @@ public final class SystemFieldBridge: FieldBridge {
 
   public var canFill: Bool { port.isTrusted() }
 
+  public func watchField(_ on: Bool) {
+    if !on { emptied = nil }
+    isWatched = on
+  }
+
+  public func fieldTouched() { emptied = nil }
+
+  public func checksBySelecting(in target: Target, replacingAll: Bool, erasing: Int) -> Bool {
+    !TerminalInput.covers(target.bundleID) && !isKnownEmpty(target, replacingAll: replacingAll, erasing: erasing)
+  }
+
+  private func isKnownEmpty(_ target: Target, replacingAll: Bool, erasing: Int) -> Bool {
+    isWatched && emptied == target.pid && !replacingAll && erasing == 0 && returnKnownToSend.contains(target.bundleID ?? "")
+  }
+
   // MARK: 取字
 
   public func bringIn(from target: Target) async -> BringInResult {
     guard port.isTrusted() else { return .needsPermission }
+    // 在终端里全选，取到的是整屏历史。
+    guard !TerminalInput.covers(target.bundleID) else { return .nothing }
     // 读不到剪贴板就取不到字。此时不动手，免得白白冲掉用户的剪贴板。
     guard clipboard.canRead else { return .clipboardDenied }
     await turns.enter()
@@ -119,7 +143,8 @@ public final class SystemFieldBridge: FieldBridge {
   /// 如果恰好在 ⌘V 之后、目标软件之前来取，会误判为成功。为减少误判：译文在按 ⌘V 的同一刻才放上去，
   /// 带“勿记录”标记，且不同步到其他设备。剩下的误判靠“↑ 找回上一次”兜底。
   ///
-  /// sending 为 true 时，只有读回来和译文完全一致才按发送：框里原来有草稿、用户切了聊天、软件改了文字，都不会发。
+  /// sending 为 true 时，只有确定框里就是这句译文才按发送：框里原来有草稿、用户切了聊天、软件改了文字，都不会发。
+  /// 三种确定的办法：终端直接看光标前的字；刚发送过、没人动过的框一定是空的；其余的全选、复制出来核对。
   public func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult {
     let mode: ReturnMode = sending ? .holdTyping : reviewed ? .queue : .swallow
     let blockLimit = sending ? blockLimit + .milliseconds(1500) : blockLimit
@@ -128,6 +153,9 @@ public final class SystemFieldBridge: FieldBridge {
     guard var returns = port.blockReturns(blockLimit, mode) else { return .needsPermission }
     var tail = Duration.zero
     var sent = false, filled = false
+    let skipsCheck = isKnownEmpty(target, replacingAll: replacingAll, erasing: erasing)
+    // 往框里放过字又没发出去，就不再是空的。
+    defer { if !sent { emptied = nil } }
     defer {
       if sent { replayTyping(returns) } else if filled, mode == .queue { passReturn(returns, to: target) } else { returns.release(after: tail) }
     }
@@ -184,7 +212,7 @@ public final class SystemFieldBridge: FieldBridge {
     }
     var outcome = FillResult.filled
     if sending {
-      outcome = left ? .filledNotSent : await verifyAndSend(text, in: target)
+      outcome = left ? .filledNotSent : await verifyAndSend(text, in: target, skipsCheck: skipsCheck && emptied == target.pid)
       sent = outcome == .sent
     }
     // 从被取走时算起：有的软件一次粘贴会读好几遍，太早恢复会贴进用户之前复制的内容。
@@ -194,15 +222,21 @@ public final class SystemFieldBridge: FieldBridge {
     return outcome
   }
 
-  private func verifyAndSend(_ text: String, in target: Target) async -> FillResult {
-    guard clipboard.canRead, let found = await readBack(from: target, limit: timing.verifyLimit) else { return .filledNotSent }
-    guard send(.moveRight, to: target), found == Self.comparable(text), send(.send, to: target) else { return .filledNotSent }
-    onSend?()
+  private func verifyAndSend(_ text: String, in target: Target, skipsCheck: Bool) async -> FillResult {
+    if TerminalInput.covers(target.bundleID) { return await sendInTerminal(text, in: target) }
+    if skipsCheck {
+      // 目标软件按先后处理 ⌘V 和回车，不用等它画出来。
+      guard pressSend(in: target) else { return .filledNotSent }
+      await pause(timing.afterKnownSend)
+      return .sent
+    }
+    guard clipboard.canRead, let found = await readBack(from: target, expecting: text, limit: timing.verifyLimit) else { return .filledNotSent }
+    guard send(.moveRight, to: target), found == Self.comparable(text), pressSend(in: target) else { return .filledNotSent }
     let id = target.bundleID ?? ""
     let isKnown = returnKnownToSend.contains(id)
     await pause(isKnown ? timing.afterKnownSend : timing.afterSend)
     guard !isKnown else { return .sent }
-    if let left = await readBack(from: target, limit: timing.sentCheckLimit) {
+    if let left = await readBack(from: target, expecting: text, limit: timing.sentCheckLimit) {
       _ = send(.moveRight, to: target)
       if left == Self.comparable(text) { return .filledNotSent }
     }
@@ -211,17 +245,44 @@ public final class SystemFieldBridge: FieldBridge {
   }
 
   /// 框里现在的全部文字。读不到、有图片或文件时返回 nil。读完保持全选。
-  private func readBack(from target: Target, limit: Duration) async -> String? {
+  /// 从这一刻起框就算空了；之后谁动过它，fieldTouched 会来说。
+  private func pressSend(in target: Target) -> Bool {
+    guard send(.send, to: target) else { return false }
+    emptied = target.pid
+    onSend?()
+    return true
+  }
+
+  /// 等译文出现在输入框里，按回车，再看着它消失。
+  private func sendInTerminal(_ text: String, in target: Target) async -> FillResult {
+    func holds() -> Bool {
+      port.terminalText(target.pid, text.utf16.count * 2 + 400).map { TerminalInput.holdsOnly(text, $0) } ?? false
+    }
+    func wait(until done: () -> Bool, limit: Duration) async -> Bool {
+      let deadline = ContinuousClock.now + limit
+      while !done() {
+        guard isFront(target), ContinuousClock.now < deadline else { return false }
+        await pause(timing.poll)
+      }
+      return true
+    }
+    guard await wait(until: holds, limit: timing.verifyLimit), pressSend(in: target) else { return .filledNotSent }
+    return await wait(until: { !holds() }, limit: timing.terminalSentLimit) ? .sent : .filledNotSent
+  }
+
+  private func readBack(from target: Target, expecting text: String, limit: Duration) async -> String? {
+    let wanted = Self.comparable(text)
     guard send(.selectAll, to: target) else { return nil }
     await pause(timing.afterSelectAll)
     let before = clipboard.changeCount
-    guard send(.copy, to: target), await clipboard.waitForCopy(after: before, limit: limit, poll: timing.poll),
-          case .text(let text) = clipboard.readCopied() else {
+    guard send(.copy, to: target),
+          await clipboard.waitForCopy(after: before, limit: limit, poll: timing.poll, isExpected: { Self.comparable($0) == wanted }),
+          case .text(let found) = clipboard.readCopied() else {
       // 不留着全选，否则用户接着打字会整段盖掉。
       _ = send(.moveRight, to: target)
       return nil
     }
-    return Self.comparable(text)
+    return Self.comparable(found)
   }
 
   /// 换行和空格的写法各软件不同，其余必须一字不差。

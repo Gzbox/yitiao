@@ -11,7 +11,7 @@ final class DryRun {
     let groups: [(String, () async -> Void)] = [
       ("窗口坐标", windowFrames), ("回车拦截的判断", returnFilter), ("按键事件的内容", strokes), ("看过译文再按回车", queuedReturn),
       ("跨进程延迟取译文", crossProcess),
-      ("填入", fills), ("直接发送", sends), ("自动打开的判断", autoOpening), ("存下打的字", typingHold), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
+      ("填入", fills), ("直接发送", sends), ("终端里核对", terminalChecks), ("终端里发送", terminalSends), ("没人动过的框", untouched), ("自动打开的判断", autoOpening), ("存下打的字", typingHold), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
       ("剪贴板读取被拒", denied), ("带入", bringIns), ("取消全选", collapse),
     ]
     // 每个用例都用自己的剪贴板，分几份同时跑也不会互相影响。
@@ -164,6 +164,100 @@ final class DryRun {
     expect(slow.clipboard != slow.original, "刚被取走时不急着恢复，免得再读一遍读到旧内容")
     await slow.untilRestored()
     equal(slow.clipboard, slow.original, "慢的软件之后也恢复剪贴板")
+  }
+
+  private func terminalChecks() async {
+    func holds(_ text: String, _ before: String, _ after: String = "\n────") -> Bool { TerminalInput.holdsOnly(text, .init(before: before, after: after)) }
+    equal(holds("Hello there", "旧内容\n❯\u{A0}Hello there"), true, "提示符后面正好是这句")
+    equal(holds("Hello there my friend", "❯ Hello there\n  my friend"), true, "折成两行")
+    equal(holds("a\nb", "› a\n  b"), true, "本来就有换行")
+    equal(holds("Hello", "│ > Hello", "      │\n╰──╯"), true, "带边框的输入框")
+    equal(holds(" Hello", "❯ Hello"), true, "前面补的空格不算")
+    equal(holds("Hello", "❯ 草稿 Hello"), false, "前面有草稿")
+    equal(holds("Hello", "❯ Hello", " 后面的草稿\n──"), false, "光标后面还有草稿")
+    equal(holds("Hello", "❯ 第一行草稿\n  Hello"), false, "上一行有草稿")
+    equal(holds("Hello", "❯ Hell"), false, "还没画完")
+    equal(holds("Hello", "❯ "), false, "还没画出来")
+    equal(holds("Hello", "me@mac ~ % Hello"), false, "命令行不发，免得当命令执行")
+    equal(holds("Hello", "[Pasted text #1 +3 lines]"), false, "长文被折叠成一个标记")
+    equal(holds("Hello", ""), false, "什么都读不到")
+    equal(holds("", "❯ "), false, "没有字")
+  }
+
+  private func terminalSends() async {
+    let rig = Rig(app: "com.googlecode.iterm2")
+    rig.placeholder = "试试问点什么"
+    var watched = 0
+    rig.bridge.onSend = { watched += 1 }
+    equal(rig.bridge.checksBySelecting(in: rig.target, replacingAll: false, erasing: 0), false, "终端里不用盖住输入框")
+    let first = await rig.fill("Hello from the terminal, this one is long enough to wrap", sending: true)
+    equal(first.0, .sent, "终端里直接发送")
+    equal(rig.strokes, [.paste, .send], "只贴、只按回车，不全选")
+    equal(rig.sent, ["Hello from the terminal, this one is long enough to wrap"], "发出去的内容")
+    equal(watched, 1, "按下发送时说一声")
+    print("  终端里发一句用了 \(first.1) ms")
+    await rig.untilRestored()
+    equal(rig.clipboard, rig.original, "发送后剪贴板也恢复")
+
+    let draft = Rig(text: "草稿 ", app: "com.googlecode.iterm2")
+    equal(await draft.fill("Hello", sending: true).0, .filledNotSent, "终端里有草稿就不发")
+    equal(draft.strokes, [.paste], "没发成也不全选")
+    let shell = Rig(app: "com.googlecode.iterm2")
+    shell.prompt = "me@mac ~ % "
+    equal(await shell.fill("rm it", sending: true).0, .filledNotSent, "命令行里不发")
+    equal(shell.sent, [], "没有当命令执行")
+    let newline = Rig(app: "com.googlecode.iterm2")
+    newline.returnIsNewline = true
+    equal(await newline.fill("Hello", sending: true).0, .filledNotSent, "回车只换行时如实说没发")
+    let whole = Rig(text: "一屏历史", app: "com.googlecode.iterm2")
+    equal(await whole.bridge.bringIn(from: whole.target), .nothing, "终端里不带入整屏历史")
+    equal(whole.strokes, [], "也不按全选")
+  }
+
+  /// 刚发送过、之后没人碰过的框是空的，不用再核对。只要有一点拿不准，就回到全选核对。
+  private func untouched() async {
+    func known(_ rig: Rig, all: Bool = false, erasing: Int = 0) -> Bool { !rig.bridge.checksBySelecting(in: rig.target, replacingAll: all, erasing: erasing) }
+    let rig = Rig()
+    rig.bridge.watchField(true)
+    equal(known(rig), false, "头一次总要核对")
+    _ = await rig.fill("One", sending: true)
+    equal(known(rig), true, "刚发过就知道是空的")
+    equal(known(rig, all: true), false, "要整段替换说明框里有字")
+    equal(known(rig, erasing: 2), false, "先打了数字说明框里有字")
+    let count = rig.strokes.count
+    let second = await rig.fill("Two", sending: true)
+    equal(second.0, .sent, "连着发第二句")
+    equal(Array(rig.strokes[count...]), [.paste, .send], "第二句不再全选")
+    equal(rig.sent, ["One", "Two"], "内容都对")
+    print("  不用核对时发一句用了 \(second.1) ms")
+
+    rig.bridge.fieldTouched()
+    equal(known(rig), false, "有人动过就重新核对")
+    rig.text = "用户打的 "
+    equal(await rig.fill("Three", sending: true).0, .filledNotSent, "动过之后框里有草稿，不发")
+    equal(known(rig), false, "没发成，框里还有字")
+    rig.text = ""
+    _ = await rig.fill("Four", sending: true)
+    equal(known(rig), true, "又发成了")
+    _ = await rig.fill("Five")
+    equal(known(rig), false, "只填入没发送，框里有字")
+    rig.text = ""
+    _ = await rig.fill("Six", sending: true)
+    rig.bridge.watchField(false)
+    rig.bridge.watchField(true)
+    equal(known(rig), false, "中间没人盯着，就不能再信")
+
+    let during = Rig()
+    during.bridge.watchField(true)
+    _ = await during.fill("One", sending: true)
+    during.onStroke = { [unowned during] in if $0 == .paste { during.bridge.fieldTouched() } }
+    let from = during.strokes.count
+    equal(await during.fill("Two", sending: true).0, .sent, "填的过程中有人点了鼠标，核对过照样发")
+    expect(during.strokes[from...].contains(.selectAll), "这次改为全选核对")
+
+    let alone = Rig()
+    _ = await alone.fill("One", sending: true)
+    equal(known(alone), false, "没人盯着时每次都核对")
   }
 
   private func sends() async {
@@ -515,14 +609,14 @@ final class DryRun {
     after(200) { bar.barHasKeyboard = false }
     var result = await bar.fill("Hello")
     equal(result.0, .filled, "浮条晚一点才放开键盘")
-    expect((bar.strokeTimes.first ?? 0) >= 280, "放开后再稳 80 毫秒才发", "\(bar.strokeTimes) ms")
+    expect((bar.strokeTimes.first ?? 0) >= 230, "放开后再稳 30 毫秒才发", "\(bar.strokeTimes) ms")
 
     let keys = Rig()
     keys.modifiers = [.maskControl, .maskShift]
     after(300) { keys.modifiers = [] }
     result = await keys.fill("Hello")
     equal(result.0, .filled, "等用户松开快捷键")
-    expect((keys.strokeTimes.first ?? 0) >= 380, "松开后才发", "\(keys.strokeTimes) ms")
+    expect((keys.strokeTimes.first ?? 0) >= 330, "松开后才发", "\(keys.strokeTimes) ms")
 
     let stuck = Rig()
     stuck.modifiers = [.maskCommand]
@@ -642,7 +736,9 @@ final class DryRun {
 /// 一个假的目标软件，加上接在它身上的 bridge。
 private final class Rig {
   let pasteboard = NSPasteboard.withUniqueName()
-  let target = Target(pid: 4242, bundleID: "test", name: "假目标", windowFrame: nil)
+  let target: Target
+  /// 终端里：框里的字之前是什么、空框时光标后面的灰字、多少个字折一行。
+  var prompt = "上一条回答\n────\n❯\u{A0}", placeholder = "", wrap = 40
   let original: ClipboardSnapshot
   private(set) var bridge: SystemFieldBridge!
 
@@ -681,8 +777,9 @@ private final class Rig {
     [.init(type: .string, data: Data("用户原来复制的".utf8)), .init(type: .concealed, data: Data())],
   ])
 
-  init(text: String = "", clipboard: ClipboardSnapshot = Rig.rich) {
+  init(text: String = "", clipboard: ClipboardSnapshot = Rig.rich, app: String = "test") {
     self.text = text
+    target = Target(pid: 4242, bundleID: app, name: "假目标", windowFrame: nil)
     original = clipboard
     clipboard.write(to: pasteboard)
     // 像真软件一样，框是空的就什么也复制不到。
@@ -695,6 +792,11 @@ private final class Rig {
         guard canBlock else { return nil }
         returns.append(FakeReturns(mode: mode))
         return returns.last
+      },
+      terminalText: { [unowned self] _, _ in
+        var lines: [String] = [], rest = Substring(self.text)
+        while !rest.isEmpty { lines.append(String(rest.prefix(wrap))); rest = rest.dropFirst(wrap) }
+        return .init(before: prompt + lines.joined(separator: "\n  "), after: (self.text.isEmpty ? placeholder : "") + "\n────\n  状态栏")
       })
     bridge = SystemFieldBridge(pasteboard: pasteboard, port: port, accessBehavior: { [unowned self] in behavior })
   }

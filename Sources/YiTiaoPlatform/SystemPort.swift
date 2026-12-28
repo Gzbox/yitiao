@@ -36,13 +36,17 @@ package struct SystemPort {
   package var press: @MainActor (Stroke, pid_t) -> Bool
   /// 开始拦回车，最多拦这么久。拦不了返回 nil。
   package var blockReturns: @MainActor (Duration, ReturnMode) -> ReturnBlocking?
+  /// 终端里光标前后的字，往前最多看这么多。
+  package var terminalText: @MainActor (pid_t, Int) -> TerminalInput.Around?
 
   package init(isTrusted: @escaping @MainActor () -> Bool, frontmostPID: @escaping @MainActor () -> pid_t?,
                hasOwnKeyWindow: @escaping @MainActor () -> Bool, heldModifiers: @escaping @MainActor () -> CGEventFlags,
                activate: @escaping @MainActor (pid_t) -> Void, press: @escaping @MainActor (Stroke, pid_t) -> Bool,
-               blockReturns: @escaping @MainActor (Duration, ReturnMode) -> ReturnBlocking?) {
+               blockReturns: @escaping @MainActor (Duration, ReturnMode) -> ReturnBlocking?,
+               terminalText: @escaping @MainActor (pid_t, Int) -> TerminalInput.Around? = { _, _ in nil }) {
     self.isTrusted = isTrusted; self.frontmostPID = frontmostPID; self.hasOwnKeyWindow = hasOwnKeyWindow
     self.heldModifiers = heldModifiers; self.activate = activate; self.press = press; self.blockReturns = blockReturns
+    self.terminalText = terminalText
   }
 
   package static let live = SystemPort(
@@ -55,7 +59,8 @@ package struct SystemPort {
     },
     activate: { NSRunningApplication(processIdentifier: $0)?.activate() },
     press: post,
-    blockReturns: { ReturnKeyTap(limit: $0, mode: $1) }
+    blockReturns: { ReturnKeyTap(limit: $0, mode: $1) },
+    terminalText: { TerminalInput.around(in: $0, reach: $1) }
   )
 
   private static func post(_ stroke: Stroke, to pid: pid_t) -> Bool {

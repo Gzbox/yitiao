@@ -12,6 +12,8 @@ final class FakeBridge: FieldBridge {
   var fillDelay: Duration = .zero, checkDelay: Duration = .zero
   var onSend: (() -> Void)?
   var sends: [Bool] = [], erased: [Int] = [], reviews: [Bool] = []
+  var checks = true
+  func checksBySelecting(in target: Target, replacingAll: Bool, erasing: Int) -> Bool { checks }
   var canFill = true
   func frontmostTarget() -> Target? { front }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
@@ -92,6 +94,12 @@ struct Rig {
     r.session.returnPressed(); await r.pause(50); #expect(r.bar.visible); #expect(r.bar.covered == true)
     await r.until("浮条收起") { !r.bar.visible }; #expect(r.session.phase == .filling)
     await r.until("关闭") { r.session.phase == .closed }; #expect(!r.bar.visible)
+  }
+
+  @Test func 直接发送_不用全选核对时就不盖输入框() async {
+    let r = Rig(); r.session.rules.update("wx") { $0.sends = true }; r.bridge.fillResult = .sent; r.bridge.checks = false
+    await r.openAndType("你好"); r.session.returnPressed()
+    await r.until("关闭") { r.session.phase == .closed }; #expect(r.bar.covered == false)
   }
 
   @Test func 打字出译文_回车填入_不带全选() async {

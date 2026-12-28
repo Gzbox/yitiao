@@ -55,13 +55,18 @@ public protocol FieldBridge: AnyObject {
   /// 把 text 贴进 target。replacingAll 为 true 时先全选。期间拦住回车，最多 2 秒。
   ///
   /// erasing 是贴之前先往回删几个字：用户先打的数字已经落在框里，译文里会重新包含它们。
-  /// sending 为 true 时，贴好后读回框里的全部内容，和 text 完全一致才按回车发送。
+  /// sending 为 true 时，确定框里只有 text 才按回车发送。
   /// 期间用户打的字先存着，发完再补打，不让它们混进要发的内容。
   /// reviewed 表示用户已经在浮条里看过这段文字。这时他紧接着再按一次回车是要发送，填好后替他按下去，不能吃掉；
   /// 没看过的才吃掉，完成后再拦 0.3 秒。
   func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult
   /// sending 为 true 时，替用户按下回车的那一刻。
   var onSend: (() -> Void)? { get set }
+  /// 发送前要不要靠全选、复制来核对。要的话输入框会闪一下，得盖住。
+  func checksBySelecting(in target: Target, replacingAll: Bool, erasing: Int) -> Bool
+  /// 开始或不再有人盯着目标输入框。盯着的时候，有人往里打字、点鼠标，都会调 fieldTouched。
+  func watchField(_ on: Bool)
+  func fieldTouched()
   /// 普通复制，留在剪贴板里给用户自己粘贴。
   func copy(_ text: String)
   func openPermissionSettings()
@@ -69,6 +74,9 @@ public protocol FieldBridge: AnyObject {
 
 extension FieldBridge {
   public var onSend: (() -> Void)? { get { nil } set {} }
+  public func checksBySelecting(in target: Target, replacingAll: Bool, erasing: Int) -> Bool { true }
+  public func watchField(_ on: Bool) {}
+  public func fieldTouched() {}
 }
 
 public enum TranslatorError: Error, Equatable { case languagePackMissing, unsupported, failed }
@@ -85,8 +93,9 @@ public protocol BarPresenter: AnyObject {
   func show(near target: Target?, takingKeyboard: Bool)
   /// 隐藏并把键盘还给原来的软件。
   func hide()
-  /// 把键盘还给原来的软件，但画面留在原处不变，直到 hide 或再次 show。
-  /// coveringInput 为 true 时，把光标所在那行也盖住：直接发送要贴字、全选核对，不该让用户看见输入框一闪一闪。
+  /// 把键盘还给原来的软件，浮条马上开始淡出。
+  /// coveringInput 为 true 时先不淡出，画面留着并把光标所在那行也盖住，直到 hide：
+  /// 有的软件发送前要全选核对，不该让用户看见输入框一闪一闪。
   func stepAside(coveringInput: Bool)
 }
 
