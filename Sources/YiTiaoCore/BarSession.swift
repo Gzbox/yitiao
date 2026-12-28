@@ -22,13 +22,17 @@ public final class BarSession {
     public var copiedNoticeWithKeyboard: Duration = .milliseconds(700)
     public var undeliveredNotice: Duration = .seconds(8)
     public var notSentNotice: Duration = .seconds(4)
+    /// 按回车时译文还差一点，等这么短用户感觉不到，算看过。
+    public var unnoticedWait: Duration = .milliseconds(300)
     /// 自动出来的浮条字删光后隔这么久收起。输入法上屏时会先清空再写入，不能当成删光。
     public var blankClose: Duration = .milliseconds(150)
     /// 判断不出是不是在打拼音时，最多藏这么久。不能让看不见的浮条一直占着键盘。
     public var probeLimit: Duration = .milliseconds(1000)
     /// 浮条刚拿到键盘时输入法还没接上来，字母会直接变成英文。隔这么久收回来重打，都不行才算在打英文。
-    /// 实测一般 60 毫秒接上，程序刚启动时要 280 毫秒，所以接上过一次之后只试前两次。
+    /// 实测一般 60 毫秒接上，程序刚启动时要 280 毫秒。
     public var probeRetries: [Duration] = [.milliseconds(60), .milliseconds(100), .milliseconds(160), .milliseconds(250)]
+    /// 接上过之后都是头一次就成，只多试一次，免得打英文时等太久。
+    public var laterProbeRetries: [Duration] = [.milliseconds(80)]
     public var draftLife: Duration = .seconds(600)
     public init() {}
   }
@@ -77,6 +81,7 @@ public final class BarSession {
   @ObservationIgnored private var draft: (text: String, app: String?, savedAt: ContinuousClock.Instant)?
   @ObservationIgnored private var erasing = 0
   @ObservationIgnored private var followsFill = false
+  @ObservationIgnored private var waitingSince: ContinuousClock.Instant?
   @ObservationIgnored private var blankTask: Task<Void, Never>?
   @ObservationIgnored private var probeTask: Task<Void, Never>?
   @ObservationIgnored private var retries = 0
@@ -234,7 +239,7 @@ public final class BarSession {
   }
 
   private func retryLater() -> Bool {
-    let waits = timing.probeRetries.prefix(hasComposed && !autoOpen.misjudged ? 2 : .max)
+    let waits = hasComposed && !autoOpen.misjudged ? timing.laterProbeRetries : timing.probeRetries
     guard let onProbeRetry, retries < waits.count else { return false }
     isRetrying = true
     retries += 1
@@ -382,6 +387,7 @@ public final class BarSession {
 
   private func waitThenFill() {
     phase = .waitingToFill
+    waitingSince = .now
     startTranslating()
     let turn = generation
     waitTask = Task { [timing] in
@@ -401,11 +407,12 @@ public final class BarSession {
 
   func fill() async {
     guard phase == .editing || phase == .waitingToFill, isFresh else { return }
-    await deliver(followsFill && language.spacesSentences ? " " + translation : translation)
+    let reviewed = phase == .editing || waitingSince.map { $0.duration(to: .now) < timing.unnoticedWait } == true
+    await deliver(followsFill && language.spacesSentences ? " " + translation : translation, reviewed: reviewed)
   }
 
   /// untranslated 为 true 时填的是原文：用户说这句不译。
-  private func deliver(_ text: String, untranslated: Bool = false) async {
+  private func deliver(_ text: String, untranslated: Bool = false, reviewed: Bool = true) async {
     waitTask?.cancel()
     let entry = Entry(original: original, translation: isFresh ? translation : ""), what = untranslated ? "原文" : "译文"
     guard let target else {
@@ -431,7 +438,7 @@ public final class BarSession {
     }
     let sending = returnSends && !untranslated
     presenter?.hide()
-    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending)
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     erasing = 0
     guard turn == generation else { return }
     switch result {
@@ -474,6 +481,12 @@ public final class BarSession {
       return
     }
     close()
+  }
+
+  /// 用户说在这个软件里先不译了：已经打的字还给输入框，收起。
+  public func putBack() {
+    if phase == .waitingToFill { cancelWaiting() }
+    escapePressed()
   }
 
   /// 关闭浮条。原文和译文留在内存里，下次按 ↑ 找回。

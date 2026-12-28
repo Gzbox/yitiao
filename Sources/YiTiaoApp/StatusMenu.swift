@@ -6,13 +6,29 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
-  private var app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
+  private var permission: NSMenuItem?, app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
+  private let toggleAutoOpen: () -> Void
   private let openSettings: () -> Void
+  private let askPermission: () -> Void
 
-  init(session: BarSession, openBar: @escaping () -> Void, openSettings: @escaping () -> Void) {
-    self.session = session; self.openBar = openBar; self.openSettings = openSettings
+  /// 没权限时打字毫无反应，用户会以为软件坏了。图标上点个点，菜单第一行直接说怎么办。
+  var needsPermission = false {
+    didSet {
+      item.button?.image = needsPermission ? Self.alertIcon : Self.icon
+      item.button?.toolTip = needsPermission ? "译条还不能用：要先在系统设置里允许" : "译条"
+      item.button?.setAccessibilityLabel(needsPermission ? "译条，还不能用，要先允许" : "译条")
+      permission?.isHidden = !needsPermission
+    }
+  }
+
+  init(
+    session: BarSession, openBar: @escaping () -> Void, toggleAutoOpen: @escaping () -> Void,
+    openSettings: @escaping () -> Void, askPermission: @escaping () -> Void
+  ) {
+    self.session = session; self.openBar = openBar; self.toggleAutoOpen = toggleAutoOpen
+    self.openSettings = openSettings; self.askPermission = askPermission
     super.init()
     item.button?.image = Self.icon
     item.button?.setAccessibilityLabel("译条")
@@ -21,7 +37,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
   }
 
   /// 和程序 logo 用同一个“译”字，用户才认得出来。
-  static let icon: NSImage = {
+  static let icon = draw(dotted: false)
+  static let alertIcon = draw(dotted: true)
+
+  private static func draw(dotted: Bool) -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
       let frame = NSBezierPath(roundedRect: rect.insetBy(dx: 1.25, dy: 1.25), xRadius: 4, yRadius: 4)
       frame.lineWidth = 1.5
@@ -33,21 +52,32 @@ final class StatusMenu: NSObject, NSMenuDelegate {
       let line = CTLineCreateWithAttributedString(text), ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
       context.textPosition = CGPoint(x: rect.midX - ink.midX, y: rect.midY - ink.midY)
       CTLineDraw(line, context)
+      if dotted {
+        // 点的周围留一圈空，才不会和边框糊在一起。
+        let dot = CGRect(x: rect.maxX - 7, y: rect.maxY - 7, width: 7, height: 7)
+        context.setBlendMode(.clear)
+        context.fillEllipse(in: dot.insetBy(dx: -1.5, dy: -1.5))
+        context.setBlendMode(.normal)
+        context.fillEllipse(in: dot)
+      }
       return true
     }
     image.isTemplate = true
     return image
-  }()
+  }
 
   private func makeMenu() -> NSMenu {
     let menu = NSMenu()
     menu.delegate = self
+    permission = add("还不能用：点这里，在系统设置里允许译条…", #selector(permissionChosen), to: menu)
+    permission?.isHidden = true
     let open = add("打开浮条", #selector(openBarChosen), to: menu)
     open.setShortcut(for: .openBar)
     menu.addItem(.separator())
     // 只管眼前这个软件，不用进设置就能改。
     app = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
     autoOpen = add("打字时自动打开", #selector(autoOpenChosen), to: menu)
+    autoOpen?.setShortcut(for: .toggleAutoOpen)
     sends = add("按回车直接发送", #selector(sendsChosen), to: menu)
     menu.addItem(languages)
     languages.submenu = NSMenu()
@@ -69,7 +99,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
   func menuWillOpen(_ menu: NSMenu) {
     // 菜单开着时快捷键交给菜单项处理，否则可能触发两次，变成“带入”。
-    KeyboardShortcuts.disable(.openBar)
+    KeyboardShortcuts.disable(.openBar, .toggleAutoOpen)
     let id = session.autoOpen.currentApp, rule = session.rules.rule(for: id), wanted = session.rules.language(for: id)
     app?.title = id.map { "在“\(AppInfo($0).name)”里" } ?? ""
     for entry in [app, autoOpen, sends] { entry?.isHidden = id == nil }
@@ -81,15 +111,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
   }
 
-  func menuDidClose(_ menu: NSMenu) { KeyboardShortcuts.enable(.openBar) }
+  func menuDidClose(_ menu: NSMenu) { KeyboardShortcuts.enable(.openBar, .toggleAutoOpen) }
 
   // 等菜单完全收起再动，键盘这时才回到用户原来的软件。
   @objc private func openBarChosen() { DispatchQueue.main.async { self.openBar() } }
-  @objc private func autoOpenChosen() {
-    let id = session.autoOpen.currentApp, turnsOn = !session.autoOpen.covers(id)
-    session.rules.update(id) { $0.autoOpens = turnsOn }
-    if turnsOn { session.autoOpen.isOn = true; Preferences.autoOpen = true }
-  }
+  @objc private func autoOpenChosen() { toggleAutoOpen() }
+  @objc private func permissionChosen() { askPermission() }
   @objc private func sendsChosen() {
     session.rules.update(session.autoOpen.currentApp) { $0.sends.toggle() }
   }

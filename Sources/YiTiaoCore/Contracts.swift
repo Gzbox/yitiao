@@ -52,12 +52,14 @@ public protocol FieldBridge: AnyObject {
   func collapseSelection(in target: Target) async
   /// 有没有填入所需的权限。要在让出键盘之前就知道。
   var canFill: Bool { get }
-  /// 把 text 贴进 target。replacingAll 为 true 时先全选。期间拦住回车，完成后再拦 0.3 秒；最多 2 秒。
+  /// 把 text 贴进 target。replacingAll 为 true 时先全选。期间拦住回车，最多 2 秒。
   ///
   /// erasing 是贴之前先往回删几个字：用户先打的数字已经落在框里，译文里会重新包含它们。
   /// sending 为 true 时，贴好后读回框里的全部内容，和 text 完全一致才按回车发送。
   /// 期间用户打的字先存着，发完再补打，不让它们混进要发的内容。
-  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult
+  /// reviewed 表示用户已经在浮条里看过这段文字。这时他紧接着再按一次回车是要发送，填好后替他按下去，不能吃掉；
+  /// 没看过的才吃掉，完成后再拦 0.3 秒。
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult
   /// 普通复制，留在剪贴板里给用户自己粘贴。
   func copy(_ text: String)
   func openPermissionSettings()

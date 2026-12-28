@@ -122,12 +122,16 @@ struct SettingsView: View {
       Section { usage }
       appsSection
       Section {
-        LabeledContent("快捷键") {
-          KeyboardShortcuts.Recorder(for: .openBar) { shortcut = $0 }
-            // 全局生效，设成 ⌘V 这类会让所有软件里的原功能失灵。
-            .shortcutValidation {
-              $0.modifiers == .command ? .disallow(reason: "只用 ⌘ 加一个键容易和其他软件冲突，请再加上 ⌃、⌥ 或 ⇧。") : .allow
-            }
+        LabeledContent("打开浮条") {
+          recorder(.openBar) { shortcut = $0 }
+        }
+        if model.autoOpens {
+          LabeledContent {
+            recorder(.toggleAutoOpen)
+          } label: {
+            Text("开关自动打开")
+            Text("只管眼前的软件。和国内朋友聊天时按一下就不译。")
+          }
         }
         Toggle("登录时自动启动", isOn: $model.opensAtLogin)
         if model.readiness.loginItem == .requiresApproval {
@@ -215,6 +219,14 @@ struct SettingsView: View {
       .font(.callout).foregroundStyle(.secondary)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
+  }
+
+  private func recorder(_ name: KeyboardShortcuts.Name, onChange: @escaping (KeyboardShortcuts.Shortcut?) -> Void = { _ in }) -> some View {
+    KeyboardShortcuts.Recorder(for: name, onChange: onChange)
+      // 全局生效，设成 ⌘V 这类会让所有软件里的原功能失灵。
+      .shortcutValidation {
+        $0.modifiers == .command ? .disallow(reason: "只用 ⌘ 加一个键容易和其他软件冲突，请再加上 ⌃、⌥ 或 ⇧。") : .allow
+      }
   }
 
   private func languagePicker(_ title: String, _ selection: Binding<TargetLanguage>) -> some View {

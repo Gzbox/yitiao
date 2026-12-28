@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private lazy var panel = BarPanelController(session: session)
   private lazy var autoOpener = AutoOpener(session: session)
   private var statusMenu: StatusMenu?
+  private lazy var toast = Toast()
   private let settingsWindow = WindowHost()
   private let downloadWindow = WindowHost()
   /// 译条自己的窗口在最前时，靠它找回用户原来的软件。
@@ -34,9 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     translator.onOfferDownload = { [weak self] in self?.showDownload(for: $0) }
     statusMenu = StatusMenu(
       session: session, openBar: { [weak self] in self?.openBar() },
-      openSettings: { [weak self] in self?.showSettings() })
+      toggleAutoOpen: { [weak self] in self?.toggleAutoOpen() },
+      openSettings: { [weak self] in self?.showSettings() },
+      askPermission: { [bridge] in bridge.openPermissionSettings() })
     KeyboardShortcuts.onKeyDown(for: .openBar) { [weak self] in self?.openBar() }
+    KeyboardShortcuts.onKeyDown(for: .toggleAutoOpen) { [weak self] in self?.toggleAutoOpen() }
     autoOpener.start()
+    Task { await watchPermission() }
 
     Task { await showSettingsIfNeeded() }
   }
@@ -61,6 +66,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let willPickTarget = session.phase == .closed || session.phase == .detached
     guard willPickTarget else { session.hotkeyPressed(); return }
     returnToPreviousApp { [session] in session.hotkeyPressed() }
+  }
+
+  /// 在眼前这个软件里开关自动打开。和国内朋友聊天时按一下，不译了；再按一下恢复。
+  private func toggleAutoOpen() {
+    guard let id = session.autoOpen.currentApp else { return }
+    let turnsOn = !session.autoOpen.covers(id), name = AppInfo(id).name, target = bridge.frontmostTarget()
+    if !turnsOn, session.openedAutomatically { session.putBack() }
+    session.rules.update(id) { $0.autoOpens = turnsOn }
+    if turnsOn { session.autoOpen.isOn = true; Preferences.autoOpen = true }
+    let text = !turnsOn ? "\(name)里打字不再出译条"
+      : bridge.canFill ? "\(name)里打中文就出译条" : "已打开，但要先允许译条：点菜单栏的“译”"
+    toast.show(text, near: target)
+  }
+
+  /// 系统不通知权限变化，只能自己看。没权限时看得勤一点，用户一允许图标马上恢复。
+  private func watchPermission() async {
+    while !Task.isCancelled {
+      let isAllowed = bridge.canFill
+      if let statusMenu, statusMenu.needsPermission == isAllowed {
+        statusMenu.needsPermission = !isAllowed
+        autoOpener.permissionChanged()
+      }
+      try? await Task.sleep(for: isAllowed ? .seconds(10) : .seconds(1))
+    }
   }
 
   private func returnToPreviousApp(then action: @escaping () -> Void) {

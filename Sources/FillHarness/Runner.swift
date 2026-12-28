@@ -4,7 +4,7 @@ import YiTiaoCore
 import YiTiaoPlatform
 
 enum Scenario: String, CaseIterable {
-  case empty, replace, doubleReturn = "double-return", focusLost = "focus-lost", imageClipboard = "image-clipboard", bringIn = "bring-in"
+  case empty, replace, doubleReturn = "double-return", fillThenReturn = "fill-then-return", focusLost = "focus-lost", imageClipboard = "image-clipboard", bringIn = "bring-in"
 }
 
 /// 用真按键、真剪贴板反复测试。目标窗口在子进程里，因为 frontmostTarget 会排除本程序自己。
@@ -148,6 +148,7 @@ final class Runner {
         case .empty: tally.times += try await empty(round)
         case .replace: tally.times += try await replace(round)
         case .doubleReturn: tally.times += try await doubleReturn(round)
+        case .fillThenReturn: tally.times += try await fillThenReturn(round)
         case .focusLost: try await focusLost(round)
         case .imageClipboard: tally.times += try await imageClipboard(round)
         case .bringIn: tally.times += try await bringIn(round)
@@ -236,13 +237,30 @@ final class Runner {
     return [ms]
   }
 
+  /// 看过译文，填完紧接着又按一次回车要发出去：不管多快，这一下都要到，而且只能在译文之后到。
+  private func fillThenReturn(_ round: Int) async throws -> [Int] {
+    let old = putSentinel(text: true), text = "Send it \(round)", gap = [110, 160, 220, 300, 420][round % 5]
+    try await reset("")
+    var user: Task<Void, Never>?
+    let ms = try await fill(text, replacingAll: false, reviewed: true) {
+      user = Task { await sleep(gap); _ = self.pressReturn(36) }
+    }
+    await user?.value
+    await sleep(250)
+    let state = try await target.ask(.init(name: .state))
+    guard state.returns == 1 else { throw Mismatch(text: "隔 \(gap) ms 再按回车，到了 \(state.returns) 次，应为 1 次") }
+    guard state.textAtReturn == text else { throw Mismatch(text: "隔 \(gap) ms 再按回车，到的时候框里是“\(state.textAtReturn ?? "")”") }
+    try await expectRestored(old)
+    return [ms]
+  }
+
   private func focusLost(_ round: Int) async throws {
     guard let decoy else { return }
     let old = putSentinel(text: true), before = "原有文字", text = "Focus lost \(round)"
     try await reset(before)
     _ = try await decoy.ask(.init(name: .reset, text: ""))
     try await flashBar()
-    let filling = Task { await bridge.fill(text, into: targetInfo(), replacingAll: true, erasing: 0, sending: false) }
+    let filling = Task { await bridge.fill(text, into: targetInfo(), replacingAll: true, erasing: 0, sending: false, reviewed: false) }
     await sleep(.random(in: 0...220))
     try await bringToFront(decoy, from: target)
     let result = await filling.value
@@ -318,12 +336,12 @@ final class Runner {
   }
 
   /// 和真实使用一样：浮条先占着键盘，隐藏后立刻填。
-  private func fill(_ text: String, replacingAll: Bool, meanwhile: () -> Void = {}) async throws -> Int {
+  private func fill(_ text: String, replacingAll: Bool, reviewed: Bool = false, meanwhile: () -> Void = {}) async throws -> Int {
     try await flashBar()
     guard maySend() else { throw Interrupted() }
     meanwhile()
     let start = ContinuousClock.now
-    let result = await bridge.fill(text, into: targetInfo(), replacingAll: replacingAll, erasing: 0, sending: false)
+    let result = await bridge.fill(text, into: targetInfo(), replacingAll: replacingAll, erasing: 0, sending: false, reviewed: reviewed)
     let ms = start.duration(to: .now).ms
     if interruption != nil { throw Interrupted() }
     guard result == .filled else { throw Mismatch(text: "填入结果是 \(result)，用了 \(ms) ms") }

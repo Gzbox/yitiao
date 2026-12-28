@@ -38,6 +38,9 @@ public final class AutoOpener: NSObject {
     observe()
   }
 
+  /// 用户刚允许或收回了权限。
+  public func permissionChanged() { refresh() }
+
   public func stop() { tap?.stop(); tap = nil }
 
   private func observe() {

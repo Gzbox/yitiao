@@ -2,7 +2,7 @@ import AppKit
 import YiTiaoPlatform
 
 let usage = """
-  用法：FillHarness [--count N] [--scenario all|empty|replace|double-return|focus-lost|image-clipboard|bring-in]
+  用法：FillHarness [--count N] [--scenario all|empty|replace|double-return|fill-then-return|focus-lost|image-clipboard|bring-in]
         FillHarness --auto-open [--count N]    测试“一打字就打开”：真按键、真输入法，在自己的测试窗口里
         FillHarness --dry-run    只跑不抢焦点、不发按键、不碰通用剪贴板的检查
   退出码：0 全部通过，1 有失败，2 没法开始，3 被打断

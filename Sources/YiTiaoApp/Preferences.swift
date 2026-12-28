@@ -4,6 +4,7 @@ import YiTiaoCore
 
 extension KeyboardShortcuts.Name {
   static let openBar = Self("openBar", initial: .init(.e, modifiers: [.control, .shift]))
+  static let toggleAutoOpen = Self("toggleAutoOpen", initial: .init(.e, modifiers: [.control, .option]))
 }
 
 enum Preferences {

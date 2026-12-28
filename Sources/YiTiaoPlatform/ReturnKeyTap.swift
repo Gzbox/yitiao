@@ -2,6 +2,16 @@ import CoreGraphics
 import Foundation
 import Synchronization
 
+/// 填入期间按的键怎么处理。
+nonisolated package enum ReturnMode: Sendable {
+  /// 回车吃掉，别的键放行。
+  case swallow
+  /// 用户看过译文，再按的回车是要发送：存一次，填好后补打。它后面打的字也跟着存，先后顺序才不会乱。
+  case queue
+  /// 正替用户发送：回车吃掉，打的字存着。
+  case holdTyping
+}
+
 package protocol ReturnBlocking: AnyObject {
   /// 再拦这么久就放开。存着的字不要了，之后打的字马上放行：没发成时补打出来，会混进还没发的内容。
   func release(after: Duration)
@@ -18,20 +28,37 @@ nonisolated package struct ReturnKeyFilter: Sendable {
 
   /// 替用户发送的那半秒里，他多半已经在打下一句。先存着，免得落进聊天框、混进要发的内容。
   package var holdsTyping: Bool
+  /// 还能存一次回车。
+  private var queuesReturn: Bool
+  /// 按键偶尔会抖一下，刚按过就又来一次的不算。
+  private let bounceUntil: ContinuousClock.Instant?
   /// 按下已存起来、还没抬起的键，抬起要跟着存。
   private var typed: Set<Int64> = []
 
-  package init(releaseAt: ContinuousClock.Instant, held: Set<Int64> = [], holdsTyping: Bool = false) {
-    self.releaseAt = releaseAt; self.held = held; self.holdsTyping = holdsTyping
+  package init(
+    releaseAt: ContinuousClock.Instant, held: Set<Int64> = [], mode: ReturnMode = .swallow, bounceUntil: ContinuousClock.Instant? = nil
+  ) {
+    self.releaseAt = releaseAt; self.held = held; self.bounceUntil = bounceUntil
+    holdsTyping = mode == .holdTyping; queuesReturn = mode == .queue
   }
 
   package enum Verdict: Equatable, Sendable { case pass, swallow, hold }
 
-  /// 回车只吃不存：补打出来的回车会把还没看过的下一句发出去。带 ⌘ 或 ⌃ 的放行，用户随时能切走。
+  /// 没看过译文时回车只吃不存：补打出来会把没看过的内容发出去。带 ⌘ 或 ⌃ 的放行，用户随时能切走。
   package mutating func verdict(
     key: Int64, isDown: Bool, isRepeat: Bool, isShortcut: Bool, at now: ContinuousClock.Instant
   ) -> Verdict {
-    if Self.keys.contains(key) { return swallows(key: key, isDown: isDown, isRepeat: isRepeat, at: now) ? .swallow : .pass }
+    if Self.keys.contains(key) {
+      if !isDown, typed.remove(key) != nil { return now < releaseAt ? .hold : .pass }
+      if isDown, queuesReturn, !isRepeat, now < releaseAt, bounceUntil.map({ now >= $0 }) ?? true {
+        queuesReturn = false
+        holdsTyping = true
+        held.remove(key)
+        typed.insert(key)
+        return .hold
+      }
+      return swallows(key: key, isDown: isDown, isRepeat: isRepeat, at: now) ? .swallow : .pass
+    }
     guard holdsTyping, now < releaseAt else { return .pass }
     if !isDown { return typed.remove(key) != nil ? .hold : .pass }
     guard !isShortcut else { return .pass }
@@ -59,10 +86,10 @@ nonisolated final class ReturnKeyTap: ReturnBlocking, @unchecked Sendable {
   /// 只在 init 里、线程启动之前写一次。
   private var tap: CFMachPort?
 
-  init?(limit: Duration, holdsTyping: Bool) {
+  init?(limit: Duration, mode: ReturnMode) {
     // 触发填入的那次回车可能还按着，它的按下没经过这里，要补记上。
     let held = ReturnKeyFilter.keys.filter { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
-    state = Mutex(State(filter: ReturnKeyFilter(releaseAt: .now + limit, held: Set(held), holdsTyping: holdsTyping)))
+    state = Mutex(State(filter: ReturnKeyFilter(releaseAt: .now + limit, held: Set(held), mode: mode, bounceUntil: .now + .milliseconds(80))))
     let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
     tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,

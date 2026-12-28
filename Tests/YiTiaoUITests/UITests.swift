@@ -13,7 +13,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { target }
   func bringIn(from target: Target) async -> BringInResult { .nothing }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) { copied.append(text) }
   func openPermissionSettings() {}
 }
@@ -214,6 +214,13 @@ func makeInput() -> (ScriptedInput, Log) {
 
 @MainActor @Suite(.serialized) struct 位置 {
   let area = CGRect(x: 0, y: 0, width: 1512, height: 944)
+
+  @Test func 小提示_贴着光标且不出屏幕() {
+    let area = CGRect(x: 0, y: 0, width: 1512, height: 950), size = CGSize(width: 200, height: 30)
+    #expect(Toast.frame(size: size, caret: CGRect(x: 300, y: 600, width: 0, height: 20), window: nil, area: area).origin == CGPoint(x: 300, y: 564))
+    #expect(Toast.frame(size: size, caret: CGRect(x: 1500, y: 10, width: 0, height: 20), window: nil, area: area).origin == CGPoint(x: 1304, y: 36))
+    #expect(Toast.frame(size: size, caret: nil, window: CGRect(x: 100, y: 100, width: 800, height: 600), area: area).origin == CGPoint(x: 400, y: 180))
+  }
 
   @Test func 贴着光标_下面放不下就到上面() {
     let area = CGRect(x: 0, y: 0, width: 1512, height: 950)

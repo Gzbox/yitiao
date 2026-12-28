@@ -9,7 +9,7 @@ final class DryRun {
 
   func run(part: [Int]) async -> Int32 {
     let groups: [(String, () async -> Void)] = [
-      ("窗口坐标", windowFrames), ("回车拦截的判断", returnFilter), ("按键事件的内容", strokes),
+      ("窗口坐标", windowFrames), ("回车拦截的判断", returnFilter), ("按键事件的内容", strokes), ("看过译文再按回车", queuedReturn),
       ("跨进程延迟取译文", crossProcess),
       ("填入", fills), ("直接发送", sends), ("自动打开的判断", autoOpening), ("存下打的字", typingHold), ("恢复剪贴板", restores), ("填入失败的各种情况", fillFailures), ("等待焦点和修饰键", readiness),
       ("剪贴板读取被拒", denied), ("带入", bringIns), ("取消全选", collapse),
@@ -172,7 +172,7 @@ final class DryRun {
     equal(result.0, .sent, "空框直接发送")
     equal(rig.sent, ["Hello"], "发出去的内容")
     expect(result.1 < 1200, "第一次发送不让人久等", "\(result.1) ms")
-    equal(rig.returns.last?.holdsTyping, true, "发送期间存着打的字")
+    equal(rig.returns.last?.mode, .holdTyping, "发送期间存着打的字")
     await sleep(120)
     equal(rig.returns.last?.replays, 1, "发完把存着的字补打出来")
     equal(rig.returns.last?.calls, [], "补打之前一直存着")
@@ -218,7 +218,7 @@ final class DryRun {
 
     let plain = Rig()
     _ = await plain.fill("Hello")
-    equal(plain.returns.last?.holdsTyping, false, "只填入时不碰其他按键")
+    equal(plain.returns.last?.mode, .swallow, "只填入时不碰其他按键")
   }
 
   private func autoOpening() async {
@@ -312,7 +312,7 @@ final class DryRun {
 
   private func typingHold() async {
     let now = ContinuousClock.now
-    var f = ReturnKeyFilter(releaseAt: now + .seconds(1), holdsTyping: true)
+    var f = ReturnKeyFilter(releaseAt: now + .seconds(1), mode: .holdTyping)
     equal(f.verdict(key: 45, isDown: false, isRepeat: false, isShortcut: false, at: now), .pass, "之前就按着的键，抬起放行")
     equal(f.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now), .hold, "打的字存下")
     equal(f.verdict(key: 45, isDown: false, isRepeat: false, isShortcut: false, at: now), .hold, "它的抬起也存下")
@@ -321,6 +321,38 @@ final class DryRun {
     equal(f.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now + .seconds(2)), .pass, "到时间就放行")
     var g = ReturnKeyFilter(releaseAt: now + .seconds(1))
     equal(g.verdict(key: 45, isDown: true, isRepeat: false, isShortcut: false, at: now), .pass, "只填入时打字照常放行")
+  }
+
+  /// 看过译文后紧接着再按回车，是要发送：不能吃掉，也不能抢在译文前面。
+  private func queuedReturn() async {
+    let now = ContinuousClock.now
+    func press(_ f: inout ReturnKeyFilter, _ key: Int64, down: Bool = true, again: Bool = false, _ ms: Int = 200) -> ReturnKeyFilter.Verdict {
+      f.verdict(key: key, isDown: down, isRepeat: again, isShortcut: false, at: now + .milliseconds(ms))
+    }
+    var f = ReturnKeyFilter(releaseAt: now + .seconds(1), held: [36], mode: .queue, bounceUntil: now + .milliseconds(80))
+    equal(press(&f, 36, again: true, 100), .swallow, "第一下还按着，连发吃掉")
+    equal(press(&f, 45, 100), .pass, "没按第二下回车时，打字照常")
+    equal(press(&f, 36, down: false, 120), .swallow, "第一下的抬起吃掉")
+    equal(press(&f, 36), .hold, "第二下存起来")
+    equal(press(&f, 36, down: false), .hold, "它的抬起也存着")
+    equal(press(&f, 45), .hold, "后面打的字排在它后面")
+    equal(press(&f, 36, 300), .swallow, "多按几下只算一次")
+    var g = ReturnKeyFilter(releaseAt: now + .seconds(1), mode: .queue, bounceUntil: now + .milliseconds(80))
+    equal(press(&g, 36, 30), .swallow, "按键抖动不算又按一次")
+
+    let rig = Rig()
+    equal(await rig.fill("Hello", reviewed: true).0, .filled, "填入")
+    equal(rig.returns.last?.mode, .queue, "看过译文，回车存着")
+    equal(rig.returns.last?.replays, 0, "译文进框之前不补")
+    await sleep(150)
+    equal(rig.returns.last?.replays, 1, "进框后补上")
+    equal(rig.returns.last?.calls, [], "没有另外放开")
+    let away = Rig()
+    _ = await away.fill("Hello", reviewed: true); away.front = 1; await sleep(150)
+    equal(away.returns.last?.replays, 0, "切走了就不补"); equal(away.returns.last?.released, .zero, "直接放开")
+    let failed = Rig(); failed.ignoresPaste = true
+    equal(await failed.fill("Hello", reviewed: true).0, .notConsumed, "没填进去")
+    equal(failed.returns.last?.replays, 0, "没填进去就不能按回车，否则会把旧草稿发出去")
   }
 
   private func restores() async {
@@ -600,9 +632,9 @@ private final class Rig {
       isTrusted: { [unowned self] in trusted }, frontmostPID: { [unowned self] in front },
       hasOwnKeyWindow: { [unowned self] in barHasKeyboard }, heldModifiers: { [unowned self] in modifiers },
       activate: { [unowned self] in activated.append($0); front = $0 }, press: { [unowned self] in press($0, $1) },
-      blockReturns: { [unowned self] _, holds in
+      blockReturns: { [unowned self] _, mode in
         guard canBlock else { return nil }
-        returns.append(FakeReturns(holdsTyping: holds))
+        returns.append(FakeReturns(mode: mode))
         return returns.last
       })
     bridge = SystemFieldBridge(pasteboard: pasteboard, port: port, accessBehavior: { [unowned self] in behavior })
@@ -612,10 +644,10 @@ private final class Rig {
 
   var clipboard: ClipboardSnapshot? { ClipboardSnapshot.take(from: pasteboard) }
 
-  func fill(_ text: String, replacingAll: Bool = false, erasing: Int = 0, sending: Bool = false) async -> (FillResult, Int) {
+  func fill(_ text: String, replacingAll: Bool = false, erasing: Int = 0, sending: Bool = false, reviewed: Bool = false) async -> (FillResult, Int) {
     started = .now
     let start = started
-    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending)
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     let ms = start.duration(to: .now).ms
     await idle()
     return (result, ms)
@@ -663,9 +695,9 @@ private final class Rig {
 private final class FakeReturns: ReturnBlocking {
   private(set) var calls: [Duration] = []
   var released: Duration? { calls.last }
-  let holdsTyping: Bool
+  let mode: ReturnMode
   private(set) var replays = 0
-  init(holdsTyping: Bool) { self.holdsTyping = holdsTyping }
+  init(mode: ReturnMode) { self.mode = mode }
   func release(after: Duration) { calls.append(after) }
   func replay() { replays += 1 }
 }

@@ -34,13 +34,13 @@ package struct SystemPort {
   package var heldModifiers: @MainActor () -> CGEventFlags
   package var activate: @MainActor (pid_t) -> Void
   package var press: @MainActor (Stroke, pid_t) -> Bool
-  /// 开始拦回车，最多拦这么久；第二个参数为 true 时把其他打字也存下来。拦不了返回 nil。
-  package var blockReturns: @MainActor (Duration, Bool) -> ReturnBlocking?
+  /// 开始拦回车，最多拦这么久。拦不了返回 nil。
+  package var blockReturns: @MainActor (Duration, ReturnMode) -> ReturnBlocking?
 
   package init(isTrusted: @escaping @MainActor () -> Bool, frontmostPID: @escaping @MainActor () -> pid_t?,
                hasOwnKeyWindow: @escaping @MainActor () -> Bool, heldModifiers: @escaping @MainActor () -> CGEventFlags,
                activate: @escaping @MainActor (pid_t) -> Void, press: @escaping @MainActor (Stroke, pid_t) -> Bool,
-               blockReturns: @escaping @MainActor (Duration, Bool) -> ReturnBlocking?) {
+               blockReturns: @escaping @MainActor (Duration, ReturnMode) -> ReturnBlocking?) {
     self.isTrusted = isTrusted; self.frontmostPID = frontmostPID; self.hasOwnKeyWindow = hasOwnKeyWindow
     self.heldModifiers = heldModifiers; self.activate = activate; self.press = press; self.blockReturns = blockReturns
   }
@@ -55,7 +55,7 @@ package struct SystemPort {
     },
     activate: { NSRunningApplication(processIdentifier: $0)?.activate() },
     press: post,
-    blockReturns: { ReturnKeyTap(limit: $0, holdsTyping: $1) }
+    blockReturns: { ReturnKeyTap(limit: $0, mode: $1) }
   )
 
   private static func post(_ stroke: Stroke, to pid: pid_t) -> Bool {

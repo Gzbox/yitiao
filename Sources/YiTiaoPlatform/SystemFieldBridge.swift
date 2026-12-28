@@ -25,6 +25,7 @@ public final class SystemFieldBridge: FieldBridge {
     package var sentCheckLimit: Duration = .milliseconds(250)
     /// 发送后隔一小会儿才补打存着的字，让自动打开先准备好。
     package var beforeReplay: Duration = .milliseconds(50)
+    package var afterPaste: Duration = .milliseconds(80)
     package init() {}
   }
 
@@ -116,15 +117,16 @@ public final class SystemFieldBridge: FieldBridge {
   /// 带“勿记录”标记，且不同步到其他设备。剩下的误判靠“↑ 找回上一次”兜底。
   ///
   /// sending 为 true 时，只有读回来和译文完全一致才按发送：框里原来有草稿、用户切了聊天、软件改了文字，都不会发。
-  public func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult {
+  public func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult {
+    let mode: ReturnMode = sending ? .holdTyping : reviewed ? .queue : .swallow
     let blockLimit = sending ? blockLimit + .milliseconds(1500) : blockLimit
     guard port.isTrusted() else { return .needsPermission }
-    // 拦不住回车就不填，否则连按两次回车会把没看过的内容发出去。
-    guard var returns = port.blockReturns(blockLimit, sending) else { return .needsPermission }
+    // 拦不住回车就不填，否则连按两次回车时，第二下会赶在译文之前把旧草稿发出去。
+    guard var returns = port.blockReturns(blockLimit, mode) else { return .needsPermission }
     var tail = Duration.zero
-    var sent = false
+    var sent = false, filled = false
     defer {
-      if sent { replayTyping(returns) } else { returns.release(after: tail) }
+      if sent { replayTyping(returns) } else if filled, mode == .queue { passReturn(returns, to: target) } else { returns.release(after: tail) }
     }
     await turns.enter()
     defer { turns.leave() }
@@ -134,7 +136,7 @@ public final class SystemFieldBridge: FieldBridge {
     if start.duration(to: .now) > .milliseconds(300) {
       // 存剪贴板时被系统询问卡住过，这段时间不算在 2 秒里。
       returns.release(after: .zero)
-      guard let again = port.blockReturns(blockLimit, sending) else { clipboard.settle(); return .needsPermission }
+      guard let again = port.blockReturns(blockLimit, mode) else { clipboard.settle(); return .needsPermission }
       returns = again
       start = .now
     }
@@ -185,7 +187,7 @@ public final class SystemFieldBridge: FieldBridge {
     // 从被取走时算起：有的软件一次粘贴会读好几遍，太早恢复会贴进用户之前复制的内容。
     clipboard.owe(original, restoreAt: .now + timing.restoreDelay)
     clipboard.settle()
-    if !left { tail = timing.returnTail }
+    if !left { tail = timing.returnTail; filled = true }
     return outcome
   }
 
@@ -228,6 +230,15 @@ public final class SystemFieldBridge: FieldBridge {
     Task {
       await pause(timing.beforeReplay)
       returns.replay()
+    }
+  }
+
+  /// 译文已经被取走，再等目标软件把它放进框里，然后补上用户紧接着按的那次回车。
+  private func passReturn(_ returns: ReturnBlocking, to target: Target) {
+    Task {
+      await pause(timing.afterPaste)
+      // 用户已经去了别处，这次回车不能落到那边。
+      if isFront(target), !port.hasOwnKeyWindow() { returns.replay() } else { returns.release(after: .zero) }
     }
   }
 

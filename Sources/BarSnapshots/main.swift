@@ -10,7 +10,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { Target(pid: 1, bundleID: app, name: "测试", windowFrame: nil) }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) {}
   func openPermissionSettings() {}
 }

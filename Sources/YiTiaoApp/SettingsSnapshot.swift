@@ -9,10 +9,12 @@ enum SettingsSnapshot {
   static func render(to directory: URL) {
     NSApplication.shared.setActivationPolicy(.prohibited)
     // 用临时的参数域给出快捷键，库就不会把默认值写进偏好文件。
-    if let data = try? JSONEncoder().encode(KeyboardShortcuts.Shortcut(.e, modifiers: [.control, .shift])) {
-      UserDefaults.standard.setVolatileDomain(
-        ["KeyboardShortcuts_openBar": String(decoding: data, as: UTF8.self)], forName: UserDefaults.argumentDomain)
+    var shortcuts: [String: Any] = [:]
+    for (name, modifiers) in [("openBar", NSEvent.ModifierFlags([.control, .shift])), ("toggleAutoOpen", [.control, .option])] {
+      let data = try? JSONEncoder().encode(KeyboardShortcuts.Shortcut(.e, modifiers: modifiers))
+      shortcuts["KeyboardShortcuts_\(name)"] = data.map { String(decoding: $0, as: UTF8.self) }
     }
+    UserDefaults.standard.setVolatileDomain(shortcuts, forName: UserDefaults.argumentDomain)
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
     let states: [(String, Readiness)] = [
@@ -21,6 +23,9 @@ enum SettingsSnapshot {
       ("blocked", .init(accessibility: true, clipboard: .alwaysDeny, languagePack: .unsupported, loginItem: .notRegistered)),
       ("ready", .init(accessibility: true, clipboard: .alwaysAllow, languagePack: .installed, loginItem: .enabled)),
     ]
+    for (name, icon) in [("icon", StatusMenu.icon), ("icon-alert", StatusMenu.alertIcon)] {
+      save(Image(nsImage: icon).padding(6), "menu-\(name)", dark: false, to: directory)
+    }
     for dark in [false, true] {
       let suffix = dark ? "dark" : "light"
       for (name, readiness) in states {
@@ -69,7 +74,7 @@ enum SettingsSnapshot {
     func frontmostTarget() -> Target? { nil }
     func bringIn(from target: Target) async -> BringInResult { .nothing }
     func collapseSelection(in target: Target) async {}
-    func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { .notConsumed }
+    func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult { .notConsumed }
     func copy(_ text: String) {}
     func openPermissionSettings() {}
   }

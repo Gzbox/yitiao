@@ -10,14 +10,14 @@ final class FakeBridge: FieldBridge {
   var copied: [String] = []
   var collapsed = 0
   var fillDelay: Duration = .zero
-  var sends: [Bool] = [], erased: [Int] = []
+  var sends: [Bool] = [], erased: [Int] = [], reviews: [Bool] = []
   var canFill = true
   func frontmostTarget() -> Target? { front }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   var onCollapse: (() -> Void)?
   func collapseSelection(in target: Target) async { onCollapse?(); collapsed += 1 }
-  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult {
-    fills.append((text, target.pid, replacingAll)); sends.append(sending); erased.append(erasing)
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult {
+    fills.append((text, target.pid, replacingAll)); sends.append(sending); erased.append(erasing); reviews.append(reviewed)
     if fillDelay > .zero { try? await Task.sleep(for: fillDelay) }
     return fillResult
   }
@@ -476,6 +476,27 @@ struct Rig {
     rules.remove("a"); #expect(rules.apps.map(\.id) == ["b"]); rules.update(nil) { $0.sends = false }; #expect(rules.apps.count == 1)
   }
 
+  // MARK: 第二下回车
+
+  @Test func 看过译文再填_第二下回车不能吃掉() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.reviews == [true])
+  }
+
+  @Test func 译文晚到_等得短算看过_等得长不算() async {
+    for (delay, seen) in [(20, true), (400, false)] {
+      let r = Rig(); r.translator.delay = .milliseconds(delay); r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false)
+      r.session.returnPressed(); #expect(r.session.phase == .waitingToFill); await r.until("关闭") { r.session.phase == .closed }
+      #expect(r.bridge.reviews == [seen])
+    }
+  }
+
+  @Test func 随手关掉自动打开_字还给输入框() async {
+    let r = autoRig(); r.translator.delay = .milliseconds(200); r.session.openAutomatically(); r.session.textChanged("你好", composing: false)
+    r.session.returnPressed(); #expect(r.session.phase == .waitingToFill); r.session.putBack(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills.map(\.text) == ["你好"])
+  }
+
   // MARK: 出现和收起的时机
 
   @Test func 自动打开_打拼音才露面() async {
@@ -514,9 +535,9 @@ struct Rig {
     r.session.onProbeRetry = { _ in waits += 1 }; r.session.onTypesEnglish = { handedBack += 1 }
     func typeRaw() { r.session.openAutomatically(); r.session.textChanged("s", composing: false); while r.session.isProbing { r.session.retryProbe(); r.session.textChanged("s", composing: false) } }
     typeRaw(); #expect(waits == 4); #expect(handedBack == 1); #expect(r.session.phase == .closed)
-    // 输入法接上过以后，打英文只多等两次。
+    // 输入法接上过以后，打英文只多等一次。
     r.session.openAutomatically(); r.session.textChanged("", composing: true); r.session.close()
-    waits = 0; typeRaw(); #expect(waits == 2); #expect(handedBack == 2)
+    waits = 0; typeRaw(); #expect(waits == 1); #expect(handedBack == 2)
   }
 
   @Test func 误判成英文_下次就把浮条显示出来() async {
