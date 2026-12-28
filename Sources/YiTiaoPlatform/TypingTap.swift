@@ -10,6 +10,9 @@ nonisolated package struct TypingFilter: Sendable {
   package var isArmed = false
   package private(set) var isHolding = false
   private var guess = PinyinGuess()
+  /// 刚打的、紧挨在后面这个字母之前的数字。
+  package private(set) var digits = ""
+  private var shiftAlone = false
   /// 按下已存起来、还没抬起的键，抬起要跟着存。
   private var typed: Set<Int64> = []
 
@@ -28,9 +31,16 @@ nonisolated package struct TypingFilter: Sendable {
       return .hold
     }
     guard isDown else { typed.remove(key); return .pass }
+    shiftAlone = false
+    let before = digits
+    digits = ""
     if flags.contains(.maskCommand), character == "f" { return .search }
     let isPlain = flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
-    if isArmed, isPlain, !isRepeat, let character, ("!"..."~").contains(character) {
+    // 和输入法一样，只有小写字母才会开始打拼音。数字、标点直接进输入框，数字记着，后面可能要一起译。
+    let isLower = isPlain && flags.isDisjoint(with: [.maskShift, .maskAlphaShift])
+    if isArmed, isLower, let character, ("0"..."9").contains(character) { digits = before + String(character); return .pass }
+    if isArmed, isLower, !isRepeat, let character, ("a"..."z").contains(character) {
+      digits = before
       isHolding = true
       isArmed = false
       typed = [key]
@@ -42,6 +52,14 @@ nonisolated package struct TypingFilter: Sendable {
   }
 
   package mutating func stopHolding() { isHolding = false; guess = PinyinGuess() }
+  package mutating func holdAgain() { isHolding = true; isArmed = false }
+  package mutating func forgetDigits() { digits = "" }
+
+  /// 单独按一下 ⇧ 是切换中英文。返回 true 表示刚切换过。
+  package mutating func shiftChanged(isDown: Bool) -> Bool {
+    defer { shiftAlone = isDown }
+    return !isDown && shiftAlone
+  }
 }
 
 /// 聊天软件不告诉我们有没有未选定的拼音，只能从按键推断：打过字母、还没按空格或数字选词，就当是在打拼音。
@@ -68,8 +86,12 @@ nonisolated package struct PinyinGuess: Sendable {
 /// 用户在指定软件里开始打字时，先把字存下，等浮条拿到键盘再按原顺序补打进去。
 /// 只在指定软件位于最前时才开着；按键只在内存里过一下，不记录。跑在自己的线程上，主线程忙时也不拖慢打字。
 nonisolated package final class TypingTap: @unchecked Sendable {
-  package enum Event: Sendable { case started, returned, search, escaped }
-  private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var stopped = false; var revived = 0 }
+  package enum Event: Equatable, Sendable {
+    case started(digits: String), returned, search, escaped, modeToggled
+    /// 没接管的字母，可能正在原来的软件里打拼音。
+    case letterPassed
+  }
+  private struct State { var filter = TypingFilter(); var held: [CGEvent] = []; var hold = 0; var recent: [CGEvent] = []; var isRecording = false; var stopped = false; var revived = 0 }
   private struct Batch: @unchecked Sendable { let events: [CGEvent] }
 
   private let state = Mutex(State())
@@ -82,7 +104,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   package init?(holdLimit: Duration = .seconds(1), onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
     self.holdLimit = holdLimit
     self.onEvent = onEvent
-    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
+    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue | 1 << CGEventType.flagsChanged.rawValue)
     tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
       callback: { _, type, event, info in
@@ -108,11 +130,38 @@ nonisolated package final class TypingTap: @unchecked Sendable {
       let batch = state.withLock { s in
         let batch = Batch(events: s.held)
         s.held = []
+        if s.isRecording { s.recent += batch.events }
         if batch.events.isEmpty { s.filter.stopHolding() }
         return batch
       }
       if batch.events.isEmpty { return }
       for event in batch.events { event.post(tap: .cgSessionEventTap) }
+    }
+  }
+
+  /// 浮条确认在打拼音了，之前打的不用再留。
+  package func settle() { state.withLock { $0.isRecording = false; $0.recent = [] } }
+
+  /// 用户打的是英文：把给过浮条的字收回来，接着存，等键盘回到原来的软件再放。
+  package func reclaim() {
+    let hold = state.withLock { s in
+      s.held = s.recent + s.held
+      s.recent = []
+      s.isRecording = false
+      s.filter.holdAgain()
+      s.hold += 1
+      return s.hold
+    }
+    watch(hold)
+  }
+
+  package func forgetDigits() { state.withLock { $0.filter.forgetDigits() } }
+
+  private func watch(_ hold: Int) {
+    let (seconds, atto) = holdLimit.components
+    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { [weak self] in
+      guard let self, state.withLock({ $0.hold == hold && $0.filter.isHolding }) else { return }
+      release()
     }
   }
 
@@ -135,30 +184,35 @@ nonisolated package final class TypingTap: @unchecked Sendable {
       if retry, let tap { CGEvent.tapEnable(tap: tap, enable: true) }
       return false
     }
-    guard type == .keyDown || type == .keyUp, event.getIntegerValueField(.eventSourceUserData) != Stroke.mark else { return false }
+    let isOwn = event.getIntegerValueField(.eventSourceUserData) == Stroke.mark
     let key = event.getIntegerValueField(.keyboardEventKeycode), flags = event.flags
+    if type == .flagsChanged {
+      let isShift = key == 56 || key == 60
+      if !isOwn, isShift, state.withLock({ $0.filter.shiftChanged(isDown: flags.contains(.maskShift)) }) { tell(.modeToggled) }
+      return false
+    }
+    guard type == .keyDown || type == .keyUp, !isOwn else { return false }
     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
     let character = Self.character(of: event), isDown = type == .keyDown
     let copy = Batch(events: Self.marked(event).map { [$0] } ?? [])
-    let (verdict, hold) = state.withLock { s in
+    let (verdict, hold, digits) = state.withLock { s in
       let verdict = s.filter.verdict(key: key, character: character, flags: flags, isDown: isDown, isRepeat: isRepeat)
-      if verdict == .start { s.hold += 1 }
+      if verdict == .start { s.hold += 1; s.recent = []; s.isRecording = true }
+      if verdict == .pass, s.isRecording { s.recent += copy.events }
       if verdict == .start || verdict == .hold { s.held += copy.events }
-      return (verdict, s.hold)
+      return (verdict, s.hold, s.filter.digits)
     }
     switch verdict {
-    case .pass: return false
+    case .pass:
+      if isDown, let character, ("a"..."z").contains(character), flags.isDisjoint(with: [.maskCommand, .maskControl]) { tell(.letterPassed) }
+      return false
     case .hold, .swallow: return true
     case .returned: tell(.returned); return false
     case .search: tell(.search); return false
     case .escaped: tell(.escaped); return false
     case .start:
-      tell(.started)
-      let (seconds, atto) = holdLimit.components
-      DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { [weak self] in
-        guard let self, state.withLock({ $0.hold == hold && $0.filter.isHolding }) else { return }
-        release()
-      }
+      tell(.started(digits: digits))
+      watch(hold)
       return true
     }
   }

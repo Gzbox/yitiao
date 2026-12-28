@@ -6,6 +6,7 @@ enum BarPlacement {
   /// 给输入法候选窗留的高度。空间不够时候选窗可能翻到上面，挡住译文。
   static let candidateRoom: CGFloat = 88
   static let margin: CGFloat = 8
+  static let gap: CGFloat = 6
 
   /// 别的软件全屏时程序坞不在屏幕上，但 visibleFrame 仍会扣掉它，会让浮条没法贴近底部的输入框。
   static func area(screen: CGRect, visible: CGRect, window: CGRect?) -> CGRect {
@@ -16,6 +17,13 @@ enum BarPlacement {
   /// 窗口下部居中，并预留原文长到最高时的空间，默认位置下打长文也不用挪动。
   static func defaultAnchor(in window: CGRect, width: CGFloat, maxBelow: CGFloat) -> CGPoint {
     CGPoint(x: window.midX - width / 2, y: min(window.minY + candidateRoom + maxBelow, window.midY))
+  }
+
+  /// 贴着光标，像输入法候选窗那样：浮条里的字和光标左对齐，默认在光标下面，下面放不下就到上面。
+  /// above、below 按只有一行时算，打长了也不会突然换边。
+  static func caretAnchor(_ caret: CGRect, above: CGFloat, below: CGFloat, textInset: CGFloat, area: CGRect) -> CGPoint {
+    let fitsBelow = caret.minY - gap - above - below - candidateRoom >= area.minY
+    return CGPoint(x: caret.minX - textInset, y: fitsBelow ? caret.minY - gap - above : caret.maxY + gap + below)
   }
 
   /// 整个浮条连同候选窗的空间都要在可见区内。只有放不下时才挪动锚点。

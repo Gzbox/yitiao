@@ -10,7 +10,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { Target(pid: 1, bundleID: app, name: "测试", windowFrame: nil) }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) {}
   func openPermissionSettings() {}
 }
@@ -61,7 +61,7 @@ s = fresh(); s.textChanged(full, composing: false); await settle(); save("3-译�
 s = fresh(); s.textChanged(part, composing: false); await settle()
 translator.answers[full] = nil; s.textChanged(full, composing: false); await settle(); save("3b-旧译文更新中", s)
 s.returnPressed(); save("4-没翻完就按了回车", s); translator.answers[full] = fullEN
-s = fresh(); s.textChanged(full, composing: false); await settle(); s.keyboardLost(); save("5-中途点了别处", s)
+s = fresh(); bridge.bringInResult = .hasAttachments(full); await s.bringIn(); await settle(); save("5-只能复制", s)
 s.copyAndClose(); save("5b-已复制", s)
 s = fresh(); translator.error = .failed; s.textChanged(full, composing: false); await settle(); save("6-翻译失败", s)
 s = fresh(); s.textChanged(long, composing: false); await settle(); save("7-长译文多行", s)
@@ -69,7 +69,6 @@ s = fresh(); bridge.fillResult = .needsPermission; s.textChanged(full, composing
 s = fresh(); translator.error = .languagePackMissing; s.textChanged(full, composing: false); await settle(); save("9-缺语言包", s)
 s = fresh(); s.textChanged(full, composing: false); await settle(); s.close(); s.hotkeyPressed(); save("10-空白可找回", s)
 s = fresh(); s.setLanguage(TargetLanguage.all[5]); await s.bringIn(); save("11-没取到文字", s)
-s = fresh(); s.textChanged(full, composing: false); await settle(); s.keyboardLost(); s.keyboardGained(); save("12-点回浮条", s)
 let huge = String(repeating: "这一段特别长，用来看超出最大高度时能不能滚动。", count: 14)
 translator.answers[huge] = String(repeating: "This paragraph is very long and is used to check scrolling past the maximum height. ", count: 14)
 s = fresh(); s.textChanged(huge, composing: false); await settle(); save("13-超长滚动", s)

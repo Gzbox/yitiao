@@ -8,8 +8,13 @@ public struct Target: Equatable, Sendable {
   public var name: String
   /// AppKit 屏幕坐标（左下角为原点）。取不到时为 nil。
   public var windowFrame: CGRect?
-  public init(pid: pid_t, bundleID: String?, name: String, windowFrame: CGRect?) {
+  /// 光标的位置，同一坐标系。
+  public var caret: CGRect?
+  /// 光标是系统告诉我们的，还是估出来的。
+  public var isCaretExact: Bool
+  public init(pid: pid_t, bundleID: String?, name: String, windowFrame: CGRect?, caret: CGRect? = nil, isCaretExact: Bool = false) {
     self.pid = pid; self.bundleID = bundleID; self.name = name; self.windowFrame = windowFrame
+    self.caret = caret; self.isCaretExact = isCaretExact
   }
 }
 
@@ -49,9 +54,10 @@ public protocol FieldBridge: AnyObject {
   var canFill: Bool { get }
   /// 把 text 贴进 target。replacingAll 为 true 时先全选。期间拦住回车，完成后再拦 0.3 秒；最多 2 秒。
   ///
+  /// erasing 是贴之前先往回删几个字：用户先打的数字已经落在框里，译文里会重新包含它们。
   /// sending 为 true 时，贴好后读回框里的全部内容，和 text 完全一致才按回车发送。
   /// 期间用户打的字先存着，发完再补打，不让它们混进要发的内容。
-  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult
   /// 普通复制，留在剪贴板里给用户自己粘贴。
   func copy(_ text: String)
   func openPermissionSettings()

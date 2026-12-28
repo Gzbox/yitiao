@@ -242,7 +242,7 @@ final class Runner {
     try await reset(before)
     _ = try await decoy.ask(.init(name: .reset, text: ""))
     try await flashBar()
-    let filling = Task { await bridge.fill(text, into: targetInfo(), replacingAll: true, sending: false) }
+    let filling = Task { await bridge.fill(text, into: targetInfo(), replacingAll: true, erasing: 0, sending: false) }
     await sleep(.random(in: 0...220))
     try await bringToFront(decoy, from: target)
     let result = await filling.value
@@ -323,7 +323,7 @@ final class Runner {
     guard maySend() else { throw Interrupted() }
     meanwhile()
     let start = ContinuousClock.now
-    let result = await bridge.fill(text, into: targetInfo(), replacingAll: replacingAll, sending: false)
+    let result = await bridge.fill(text, into: targetInfo(), replacingAll: replacingAll, erasing: 0, sending: false)
     let ms = start.duration(to: .now).ms
     if interruption != nil { throw Interrupted() }
     guard result == .filled else { throw Mismatch(text: "填入结果是 \(result)，用了 \(ms) ms") }

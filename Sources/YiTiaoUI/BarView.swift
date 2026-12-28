@@ -6,7 +6,10 @@ final class BarView: NSView {
   static let width: CGFloat = 560
   static let cornerRadius: CGFloat = 14
   static let maxBelow = originalPadding * 2 + originalLineHeight * maxOriginalLines
-  private static let sidePadding: CGFloat = 16
+  static let sidePadding: CGFloat = 16
+  /// 译文、原文各一行时，分隔线以上、以下的高度。
+  static let singleAbove = translationPadding * 2 + translationLineHeight
+  static let singleBelow = originalPadding * 2 + originalLineHeight
   private static let gap: CGFloat = 12
   private static let translationLineHeight: CGFloat = 23
   private static let originalLineHeight: CGFloat = 22

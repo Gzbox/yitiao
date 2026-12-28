@@ -13,7 +13,7 @@ final class FakeBridge: FieldBridge {
   func frontmostTarget() -> Target? { target }
   func bringIn(from target: Target) async -> BringInResult { .nothing }
   func collapseSelection(in target: Target) async {}
-  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { fillResult }
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { fillResult }
   func copy(_ text: String) { copied.append(text) }
   func openPermissionSettings() {}
 }
@@ -215,6 +215,16 @@ func makeInput() -> (ScriptedInput, Log) {
 @MainActor @Suite(.serialized) struct 位置 {
   let area = CGRect(x: 0, y: 0, width: 1512, height: 944)
 
+  @Test func 贴着光标_下面放不下就到上面() {
+    let area = CGRect(x: 0, y: 0, width: 1512, height: 950)
+    let top = BarPlacement.caretAnchor(CGRect(x: 300, y: 600, width: 0, height: 20), above: 45, below: 42, textInset: 16, area: area)
+    let below = BarPlacement.frame(top, above: 45, below: 42, width: 560)
+    #expect(below.maxY == 594); #expect(below.minX == 284)
+    let low = BarPlacement.caretAnchor(CGRect(x: 300, y: 112, width: 0, height: 20), above: 45, below: 42, textInset: 16, area: area)
+    let above = BarPlacement.frame(low, above: 45, below: 42, width: 560)
+    #expect(above.minY == 138); #expect(BarPlacement.clamp(low, above: 45, below: 42, width: 560, area: area) == low)
+  }
+
   @Test func 默认在窗口下部居中() {
     let window = CGRect(x: 200, y: 50, width: 900, height: 700)
     let p = BarPlacement.defaultAnchor(in: window, width: 560, maxBelow: 152)
@@ -342,7 +352,7 @@ func makeInput() -> (ScriptedInput, Log) {
   }
 
   /// 不做任何过滤、hide 时同步上报失去键盘，各条路径最后也都是关闭。
-  @Test(arguments: ["esc", "esc等待中", "关闭按钮", "空白esc", "回车填入", "点击复制", "回车复制"])
+  @Test(arguments: ["esc", "esc等待中", "点别处", "空白esc", "回车填入"])
   func 隐藏时上报失去键盘也不会卡在脱离状态(path: String) async {
     let rig = Rig(); let s = rig.session
     s.hotkeyPressed()
@@ -350,13 +360,11 @@ func makeInput() -> (ScriptedInput, Log) {
     switch path {
     case "esc", "空白esc": s.escapePressed()
     case "esc等待中": s.textChanged("好的", composing: false); s.returnPressed(); #expect(s.phase == .waitingToFill); s.close()
-    case "关闭按钮": rig.naive.lose(); #expect(s.phase == .detached); s.close()
-    case "回车填入": s.returnPressed(); await settle()
-    case "点击复制": rig.naive.lose(); s.copyAndClose(); await settle()
-    default: rig.naive.lose(); rig.naive.show(near: nil); #expect(s.primaryAction == .copyByReturn); s.returnPressed(); await settle()
+    case "点别处": rig.naive.lose()
+    default: s.returnPressed(); await settle()
     }
     #expect(s.phase == .closed && !s.hasKeyboard)
-    s.hotkeyPressed()
+    s.forgetDraft(); s.hotkeyPressed()
     #expect(s.canRestoreLast == (path != "空白esc"))
   }
 }

@@ -11,18 +11,27 @@ public final class AutoOpener: NSObject {
   private var tap: TypingTap?
   private var clicks: Any?
   private var frontApp: NSRunningApplication?
+  private let caretMemory = CaretMemory()
+  private var isHandingBack = false
+  private var learnedAt = ContinuousClock.now - .seconds(60)
   private let ownPID = ProcessInfo.processInfo.processIdentifier
 
-  public init(session: BarSession) { self.session = session }
+  /// 软件标识怎么取。测试窗口没有标识，由测试给一个。
+  private let identify: (NSRunningApplication) -> String?
+
+  public init(session: BarSession, identify: @escaping (NSRunningApplication) -> String? = { $0.bundleIdentifier }) {
+    self.session = session; self.identify = identify
+  }
 
   public func start() {
     frontApp = NSWorkspace.shared.frontmostApplication
-    gate.currentApp = frontApp?.bundleIdentifier
+    gate.currentApp = frontApp.flatMap(identify)
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
     DistributedNotificationCenter.default().addObserver(
       self, selector: #selector(inputSourceChanged),
       name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil)
+    session.onTypesEnglish = { [weak self] in self?.handBack() }
     observe()
   }
 
@@ -36,19 +45,19 @@ public final class AutoOpener: NSObject {
 
   @objc private func appActivated(_ notification: Notification) {
     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(frontApp?.bundleIdentifier) }
+    if app?.processIdentifier != frontApp?.processIdentifier { gate.leftApp(frontApp.flatMap(identify)) }
     frontApp = app
     // 打开自己的设置窗口时，状态图标仍显示刚才那个软件的状态。
-    if app?.processIdentifier != ownPID { gate.currentApp = app?.bundleIdentifier }
+    if app?.processIdentifier != ownPID { gate.currentApp = app.flatMap(identify) }
     refresh()
   }
 
-  @objc private func inputSourceChanged() { refresh() }
+  @objc private func inputSourceChanged() { gate.inputModeChanged(); refresh() }
 
   /// 只在指定软件位于最前时才监听按键，别处完全不参与。
   private func refresh() {
-    let id = frontApp?.bundleIdentifier
-    let isClosed = session.phase == .closed, isArmed = gate.isArmed(id)
+    let id = frontApp.flatMap(identify)
+    let isClosed = session.phase == .closed, isArmed = gate.isArmed(id), isProbing = session.isProbing
     guard gate.covers(id), frontApp?.processIdentifier != ownPID, AXIsProcessTrusted() else {
       stop()
       if let clicks { NSEvent.removeMonitor(clicks) }
@@ -61,13 +70,16 @@ public final class AutoOpener: NSObject {
         MainActor.assumeIsolated { self?.clicked() }
       }
     }
-    tap?.arm(isClosed && isArmed && !Self.typesEnglish())
+    if !isClosed, !isProbing { tap?.settle() }
+    tap?.arm(isClosed && isArmed && !isHandingBack && !Self.typesEnglish())
   }
 
   private func handle(_ event: TypingTap.Event) {
-    let id = frontApp?.bundleIdentifier
+    let id = frontApp.flatMap(identify)
     switch event {
-    case .started: Task { await open() }
+    case .started(let digits): Task { await open(after: digits) }
+    case .modeToggled: if !session.hasKeyboard { gate.inputModeChanged() }
+    case .letterPassed: learnCaret()
     // 键盘在浮条上时，回车是给浮条的。
     case .returned: if !session.hasKeyboard { gate.returnPressed(id) }
     case .search: if !session.hasKeyboard { gate.searchStarted() }
@@ -75,13 +87,43 @@ public final class AutoOpener: NSObject {
     }
   }
 
-  private func open() async {
+  /// 打的是英文：浮条没露过面，等键盘回到原来的软件，把字母原样放回去。
+  private func handBack() {
+    guard let tap else { return }
+    tap.reclaim()
+    gate.startedEnglish()
+    isHandingBack = true
+    Task {
+      let deadline = ContinuousClock.now + .milliseconds(300)
+      while NSApp.keyWindow != nil, ContinuousClock.now < deadline { await pause(.milliseconds(5)) }
+      await pause(.milliseconds(60))
+      tap.release()
+      isHandingBack = false
+      refresh()
+    }
+  }
+
+  /// 用户直接在原来的软件里打拼音时，顺便记下候选窗的位置，下次浮条就知道该出现在哪。
+  private func learnCaret() {
+    guard session.phase == .closed, let app = frontApp, let id = app.bundleIdentifier,
+          // 位置不会老变，不用每个字母都查。
+          learnedAt.duration(to: .now) > .seconds(2) else { return }
+    learnedAt = .now
+    Task {
+      await pause(.milliseconds(120))
+      guard session.phase == .closed, CaretLocator.caret(in: app.processIdentifier) == nil,
+            let candidates = CaretMemory.candidateWindow(), let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else { return }
+      caretMemory.learn(candidates: candidates, window: window, app: id)
+    }
+  }
+
+  private func open(after digits: String) async {
     guard let tap else { return }
     // 无论开没开成，存着的字都要放出去：开成了进浮条，没开成回到原来的地方。
     defer { tap.release(); refresh() }
-    guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(app.bundleIdentifier),
+    guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)),
           Self.mayBeTyping(in: app.processIdentifier) else { return }
-    session.openAutomatically()
+    session.openAutomatically(after: digits)
     let deadline = ContinuousClock.now + .milliseconds(300)
     while NSApp.keyWindow == nil, ContinuousClock.now < deadline { await pause(.milliseconds(5)) }
     guard NSApp.keyWindow != nil else { session.close(); return }
@@ -91,14 +133,18 @@ public final class AutoOpener: NSObject {
 
   private func clicked() {
     guard let app = frontApp else { return }
-    gate.clicked(inSearch: app.bundleIdentifier == "com.tencent.xinWeChat" && Self.isWeChatSearch(NSEvent.mouseLocation, app.processIdentifier))
+    tap?.forgetDigits()
+    guard app.bundleIdentifier == "com.tencent.xinWeChat", let window = WindowLocator.frontWindowFrame(of: app.processIdentifier) else {
+      gate.clicked(inSearch: false)
+      return
+    }
+    let point = NSEvent.mouseLocation
+    gate.clicked(inSearch: Self.inWeChatSearch(point, window: window))
+    // 点了左边的会话列表，多半换了聊天。
+    if window.width >= 700, window.contains(point), point.x - window.minX < 320 { session.forgetDraft() }
   }
 
   /// 微信不对外说明哪个框有光标，只能看点在哪。搜索框在窗口左上角。
-  private static func isWeChatSearch(_ point: CGPoint, _ pid: pid_t) -> Bool {
-    WindowLocator.frontWindowFrame(of: pid).map { inWeChatSearch(point, window: $0) } ?? false
-  }
-
   package static func inWeChatSearch(_ point: CGPoint, window: CGRect) -> Bool {
     window.contains(point) && window.maxY - point.y < 70 && point.x - window.minX < 360
   }

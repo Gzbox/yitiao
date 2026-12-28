@@ -29,10 +29,14 @@ public final class BarPanelController: BarPresenter {
     observe()
   }
 
+  /// 露在屏幕上时的位置；还没看清是不是在打拼音、藏着时为 nil。
+  package var shownFrame: CGRect? { panel.isVisible && panel.alphaValue > 0 ? panel.frame : nil }
+
   // MARK: 显示与隐藏
 
   public func show(near target: Target?, takingKeyboard: Bool) {
     prepare(near: target)
+    panel.alphaValue = session.isProbing ? 0 : 1
     // 本程序没有激活，普通的 orderFront 不保证能盖住别人的窗口。
     panel.orderFrontRegardless()
     guard takingKeyboard else { return }
@@ -67,7 +71,10 @@ public final class BarPanelController: BarPresenter {
   }
 
   private func observe() {
-    withObservationTracking { view.render() } onChange: { [weak self] in
+    withObservationTracking {
+      view.render()
+      if panel.isVisible { panel.alphaValue = session.isProbing ? 0 : 1 }
+    } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
     }
   }
@@ -79,11 +86,22 @@ public final class BarPanelController: BarPresenter {
     if let target, target == self.target, anchor != .zero { return }
     self.target = target
     let window = target?.windowFrame ?? screen(for: nil)?.visibleFrame ?? .zero
-    if let key = offsetKey(target), let saved = defaults.array(forKey: key) as? [Double], saved.count == 2 {
+    if let caret = target?.caret, target?.isCaretExact == true {
+      anchor = anchor(at: caret)
+    } else if let key = offsetKey(target), let saved = defaults.array(forKey: key) as? [Double], saved.count == 2 {
       anchor = CGPoint(x: window.minX + saved[0], y: window.minY + saved[1])
+    } else if let caret = target?.caret {
+      anchor = anchor(at: caret)
     } else {
       anchor = BarPlacement.defaultAnchor(in: window, width: BarView.width, maxBelow: BarView.maxBelow)
     }
+  }
+
+  private func anchor(at caret: CGRect) -> CGPoint {
+    guard let screen = screen(for: caret.insetBy(dx: -1, dy: -1)) else { return caret.origin }
+    let area = BarPlacement.area(screen: screen.frame, visible: screen.visibleFrame, window: target?.windowFrame)
+    return BarPlacement.caretAnchor(
+      caret, above: BarView.singleAbove, below: BarView.singleBelow, textInset: BarView.sidePadding, area: area)
   }
 
   private func offsetKey(_ target: Target?) -> String? {
@@ -126,7 +144,8 @@ public final class BarPanelController: BarPresenter {
     guard offset != .zero else { return }
     anchor = clamped(CGPoint(x: origin.x + offset.width, y: origin.y + offset.height))
     position()
-    guard ended, let key = offsetKey(target), let window = target?.windowFrame else { return }
+    // 知道光标在哪时，下次还是跟着光标走，不记拖动的位置。
+    guard ended, target?.isCaretExact != true, let key = offsetKey(target), let window = target?.windowFrame else { return }
     defaults.set([Double(anchor.x - window.minX), Double(anchor.y - window.minY)], forKey: key)
   }
 }

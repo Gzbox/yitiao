@@ -3,11 +3,11 @@ import ApplicationServices
 
 /// 要模拟的按键。
 package enum Stroke: Equatable, Sendable {
-  case selectAll, copy, paste, moveRight, send
+  case selectAll, copy, paste, moveRight, send, deleteBackward
 
   /// 这是美式键位的键码。法语 AZERTY 等布局下位置不同，会按错键；中文输入法用的都是美式布局。
   var key: CGKeyCode {
-    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124; case .send: 36 }
+    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124; case .send: 36; case .deleteBackward: 51 }
   }
 
   var flags: CGEventFlags {
@@ -16,7 +16,7 @@ package enum Stroke: Equatable, Sendable {
     case .selectAll, .copy, .paste: [.maskCommand, CGEventFlags(rawValue: 0x8)]
     // 真实方向键自带这两个标记。
     case .moveRight: [.maskNumericPad, .maskSecondaryFn]
-    case .send: []
+    case .send, .deleteBackward: []
     }
   }
 

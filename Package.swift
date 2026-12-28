@@ -11,7 +11,7 @@ let package = Package(
     .target(name: "YiTiaoPlatform", dependencies: ["YiTiaoCore"], swiftSettings: main),
     .target(name: "YiTiaoUI", dependencies: ["YiTiaoCore"], swiftSettings: main),
     .executableTarget(name: "YiTiaoApp", dependencies: ["YiTiaoCore", "YiTiaoPlatform", "YiTiaoUI", "KeyboardShortcuts"], swiftSettings: main),
-    .executableTarget(name: "FillHarness", dependencies: ["YiTiaoCore", "YiTiaoPlatform"], swiftSettings: main),
+    .executableTarget(name: "FillHarness", dependencies: ["YiTiaoCore", "YiTiaoPlatform", "YiTiaoUI"], swiftSettings: main),
     .executableTarget(name: "BarSnapshots", dependencies: ["YiTiaoCore", "YiTiaoUI"], swiftSettings: main),
     .testTarget(name: "YiTiaoCoreTests", dependencies: ["YiTiaoCore"], swiftSettings: main),
     .testTarget(name: "YiTiaoUITests", dependencies: ["YiTiaoCore", "YiTiaoUI"], swiftSettings: main),

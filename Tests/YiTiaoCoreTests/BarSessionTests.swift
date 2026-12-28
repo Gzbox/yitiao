@@ -10,14 +10,14 @@ final class FakeBridge: FieldBridge {
   var copied: [String] = []
   var collapsed = 0
   var fillDelay: Duration = .zero
-  var sends: [Bool] = []
+  var sends: [Bool] = [], erased: [Int] = []
   var canFill = true
   func frontmostTarget() -> Target? { front }
   func bringIn(from target: Target) async -> BringInResult { bringInResult }
   var onCollapse: (() -> Void)?
   func collapseSelection(in target: Target) async { onCollapse?(); collapsed += 1 }
-  func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult {
-    fills.append((text, target.pid, replacingAll)); sends.append(sending)
+  func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult {
+    fills.append((text, target.pid, replacingAll)); sends.append(sending); erased.append(erasing)
     if fillDelay > .zero { try? await Task.sleep(for: fillDelay) }
     return fillResult
   }
@@ -56,6 +56,7 @@ struct Rig {
   init(timeout: Duration = .seconds(5)) {
     var t = BarSession.Timing()
     t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80); t.notSentNotice = .milliseconds(80)
+    t.blankClose = .milliseconds(30); t.probeLimit = .milliseconds(80)
     session = BarSession(bridge: bridge, translator: translator, timing: t)
     bar = FakePresenter(session); session.presenter = bar
   }
@@ -163,19 +164,26 @@ struct Rig {
     #expect(r.bridge.fills.isEmpty); #expect(r.bridge.copied == ["en:看图"])
   }
 
-  @Test func 点了别处_不再自动填() async {
+  @Test func 点了别处_马上收起_回来接着写() async {
     let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
-    #expect(r.session.phase == .detached); #expect(r.session.primaryAction == .copyByClick)
-    r.session.keyboardGained(); #expect(r.session.primaryAction == .copyByReturn)
-    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
-    #expect(r.bridge.fills.isEmpty); #expect(r.bridge.copied == ["en:你好"])
+    #expect(r.session.phase == .closed); #expect(!r.bar.visible); #expect(r.bridge.fills.isEmpty)
+    r.session.hotkeyPressed(); #expect(r.session.original == "你好"); #expect(r.session.hasKeyboard)
+    await r.until("译文") { r.session.isFresh }; r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    r.session.hotkeyPressed(); #expect(r.session.original.isEmpty)
+  }
+
+  @Test func 没写完的_换了软件或聊天就不带过去() async {
+    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
+    r.bridge.front = Target(pid: 2, bundleID: "tg", name: "Telegram", windowFrame: nil)
+    r.session.hotkeyPressed(); #expect(r.session.original.isEmpty); #expect(r.session.upPressed()); #expect(r.session.original == "你好")
+    r.bar.userClicksElsewhere(); r.session.forgetDraft(); r.session.hotkeyPressed(); #expect(r.session.original.isEmpty)
   }
 
   @Test func 等待填入时点了别处_不填() async {
     let r = Rig(); r.translator.delay = .milliseconds(60)
     r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.session.returnPressed()
     r.bar.userClicksElsewhere(); await r.pause(150)
-    #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .detached)
+    #expect(r.bridge.fills.isEmpty); #expect(r.session.phase == .closed)
   }
 
   @Test func 空白时点了别处_直接关掉() {
@@ -183,21 +191,10 @@ struct Rig {
     #expect(r.session.phase == .closed); #expect(!r.bar.visible)
   }
 
-  @Test func 脱离后再按快捷键_改填当前窗口() async {
-    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
-    r.bridge.front = Target(pid: 2, bundleID: "tg", name: "Telegram", windowFrame: nil)
-    r.session.hotkeyPressed(); #expect(r.session.phase == .editing)
-    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
-    #expect(r.bridge.fills[0].pid == 2)
-  }
-
-  @Test func 带入的内容脱离后_不能续填() async {
+  @Test func 带入的内容点别处后_不再接着写() async {
     let r = Rig(); r.bridge.bringInResult = .text("明天见")
     r.session.hotkeyPressed(); r.session.hotkeyPressed(); await r.until("带入") { r.session.isFresh }
-    r.bar.userClicksElsewhere(); r.session.hotkeyPressed()
-    #expect(r.session.phase == .detached)
-    r.session.returnPressed(); #expect(r.session.notice?.text.contains("全选") == true); await r.pause()
-    #expect(r.bridge.fills.isEmpty)
+    r.bar.userClicksElsewhere(); r.session.hotkeyPressed(); #expect(r.session.original.isEmpty); #expect(r.bridge.fills.isEmpty)
   }
 
   @Test func 没填进去_浮条回来且译文已复制() async {
@@ -273,10 +270,9 @@ struct Rig {
     #expect(r.bridge.fills.isEmpty); #expect(r.session.primaryAction == .close)
   }
 
-  @Test func 脱离时译文没出来_点复制会等译文() async {
-    let r = Rig(); r.translator.delay = .milliseconds(60)
-    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.bar.userClicksElsewhere()
-    r.session.copyAndClose(); #expect(r.bridge.copied.isEmpty)
+  @Test func 只能复制时译文没出来_点复制会等译文() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60); r.bridge.bringInResult = .hasAttachments("你好"); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("提示") { r.session.phase == .detached }; r.session.copyAndClose(); #expect(r.bridge.copied.isEmpty)
     await r.until("关闭") { r.session.phase == .closed }
     #expect(r.bridge.copied == ["en:你好"]); #expect(r.bridge.fills.isEmpty)
   }
@@ -352,16 +348,15 @@ struct Rig {
   }
 
   @Test func 复制后接着打字_不会自动关闭() async {
-    let r = Rig(); await r.openAndType("你好"); r.bar.userClicksElsewhere(); r.session.keyboardGained()
-    r.session.returnPressed(); r.session.textChanged("你好", composing: true); await r.pause(100)
+    let r = Rig(); r.bridge.bringInResult = .hasAttachments("你好"); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("译文") { r.session.isFresh }; r.session.returnPressed(); r.session.textChanged("你好", composing: true); await r.pause(100)
     #expect(r.session.phase == .detached); r.session.textChanged("你好啊", composing: false)
     await r.until("新译文") { r.session.isFresh }; await r.pause(); #expect(r.session.original == "你好啊")
   }
 
   @Test func 等着复制时又接着打字_不自动复制关闭() async {
-    let r = Rig(); r.translator.delay = .milliseconds(50)
-    r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false); r.bar.userClicksElsewhere()
-    r.session.copyAndClose(); r.session.keyboardGained(); r.session.textChanged("你好啊", composing: false)
+    let r = Rig(); r.translator.delay = .milliseconds(50); r.bridge.bringInResult = .hasAttachments("你好"); r.session.hotkeyPressed(); r.session.hotkeyPressed()
+    await r.until("提示") { r.session.phase == .detached }; r.session.copyAndClose(); r.session.textChanged("你好啊", composing: false)
     await r.until("新译文") { r.session.isFresh }; await r.pause(100)
     #expect(r.bridge.copied.isEmpty); #expect(r.session.phase == .detached)
   }
@@ -460,7 +455,9 @@ struct Rig {
 
   @Test func 点到另一个软件再按快捷键_改用那边的语言() async {
     let r = Rig(); r.session.rules.apps = [AppRule(id: "tg", language: TargetLanguage.all[6])]
-    await r.openAndType("你好"); r.bar.userClicksElsewhere(); r.bridge.front = Target(pid: 3, bundleID: "tg", name: "TG", windowFrame: nil)
+    r.translator.error = .languagePackMissing; r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false)
+    await r.until("提示下载") { r.session.notice?.action != nil }; r.bar.userClicksElsewhere(); #expect(r.session.phase == .detached)
+    r.translator.error = nil; r.bridge.front = Target(pid: 3, bundleID: "tg", name: "TG", windowFrame: nil)
     r.session.hotkeyPressed(); await r.until("改语言") { r.session.translation == "ru:你好" }
   }
 
@@ -470,5 +467,51 @@ struct Rig {
     rules.update("b") { $0.sends = true }; #expect(rules.rule(for: "b") == AppRule(id: "b", autoOpens: false, sends: true))
     rules.update("a") { $0.language = TargetLanguage.all[1] }; #expect(rules.languages.map(\.code) == ["en", "ja"])
     rules.remove("a"); #expect(rules.apps.map(\.id) == ["b"]); rules.update(nil) { $0.sends = false }; #expect(rules.apps.count == 1)
+  }
+
+  // MARK: 出现和收起的时机
+
+  @Test func 自动打开_打拼音才露面() async {
+    let r = autoRig(); r.session.openAutomatically(); #expect(r.session.isProbing)
+    r.session.textChanged("", composing: false); #expect(r.session.isProbing)
+    r.session.textChanged("", composing: true); #expect(!r.session.isProbing); #expect(r.session.phase == .editing)
+  }
+
+  @Test func 自动打开_打的是英文就还回去() async {
+    let r = autoRig(); var handedBack = 0; r.session.onTypesEnglish = { handedBack += 1 }
+    r.session.openAutomatically(); r.session.textChanged("s", composing: false)
+    #expect(handedBack == 1); #expect(r.session.phase == .closed); #expect(!r.bar.visible); #expect(!r.session.canRestoreLast)
+    let gate = r.session.autoOpen, id = Self.wechat.bundleID
+    gate.startedEnglish(); #expect(!gate.isArmed(id)); gate.inputModeChanged(); #expect(gate.isArmed(id))
+  }
+
+  @Test func 没写完时打英文_草稿还在() async {
+    let r = autoRig(); await r.openAndType("你好"); r.bar.userClicksElsewhere()
+    r.session.openAutomatically(); #expect(r.session.original == "你好"); r.session.textChanged("你好s", composing: false)
+    #expect(r.session.phase == .closed); r.session.openAutomatically(); r.session.textChanged("你好", composing: true)
+    #expect(r.session.original == "你好"); #expect(r.session.phase == .editing)
+  }
+
+  @Test func 判断不出来时_不会一直藏着() async {
+    let r = autoRig(); r.session.openAutomatically(); await r.until("露面") { !r.session.isProbing }; #expect(r.session.phase == .editing)
+  }
+
+  @Test func 自动打开_字删光就收起_上屏时的瞬间清空不算() async {
+    let r = autoRig(); r.session.openAutomatically(); r.session.textChanged("", composing: true)
+    r.session.textChanged("", composing: false); r.session.textChanged("你好", composing: false); await r.pause(80)
+    #expect(r.session.phase == .editing); r.session.textChanged("", composing: false); await r.until("收起") { r.session.phase == .closed }
+    #expect(r.session.autoOpen.isArmed(Self.wechat.bundleID))
+  }
+
+  @Test func 按快捷键打开的_删光了也留着() async {
+    let r = Rig(); await r.openAndType("你好"); r.session.textChanged("", composing: false); await r.pause(80)
+    #expect(r.session.phase == .editing)
+  }
+
+  @Test func 前面的数字一起译_填入时删掉框里的() async {
+    let r = autoRig(); r.session.openAutomatically(after: "3"); #expect(r.session.original == "3")
+    r.session.textChanged("3", composing: true); r.session.textChanged("3点开会", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }
+    #expect(r.bridge.fills.map(\.text) == ["en:3点开会"]); #expect(r.bridge.erased == [1])
   }
 }

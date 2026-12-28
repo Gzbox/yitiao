@@ -69,7 +69,7 @@ enum SettingsSnapshot {
     func frontmostTarget() -> Target? { nil }
     func bringIn(from target: Target) async -> BringInResult { .nothing }
     func collapseSelection(in target: Target) async {}
-    func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult { .notConsumed }
+    func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult { .notConsumed }
     func copy(_ text: String) {}
     func openPermissionSettings() {}
   }

@@ -10,6 +10,8 @@ public final class AutoOpenGate {
   /// 译文填进去了、还没发出去。这时打字多半是在改译文，不能把字抢走。
   private var filled: Set<String> = []
   private var isSearching = false
+  /// 输入法在英文状态，按 ⇧ 切回或换了软件再重新判断。
+  private var typesEnglish = false
   /// 现在位于最前的软件。
   public var currentApp: String?
 
@@ -20,7 +22,7 @@ public final class AutoOpenGate {
   public var isPausedHere: Bool { isPaused(currentApp) }
   public func isArmed(_ app: String?) -> Bool {
     guard covers(app), let app else { return false }
-    return !paused.contains(app) && !filled.contains(app) && !isSearching
+    return !paused.contains(app) && !filled.contains(app) && !isSearching && !typesEnglish
   }
 
   public func pause(_ app: String?) { if let app, covers(app) { paused.insert(app) } }
@@ -32,5 +34,7 @@ public final class AutoOpenGate {
   public func searchStarted() { isSearching = true }
   public func searchEnded() { isSearching = false }
   public func clicked(inSearch: Bool) { isSearching = inSearch }
-  public func leftApp(_ app: String?) { if let app { filled.remove(app) }; isSearching = false }
+  public func leftApp(_ app: String?) { if let app { filled.remove(app) }; isSearching = false; typesEnglish = false }
+  public func startedEnglish() { typesEnglish = true }
+  public func inputModeChanged() { typesEnglish = false }
 }

@@ -32,6 +32,7 @@ public final class SystemFieldBridge: FieldBridge {
   private let port: SystemPort
   private let timing: Timing
   private let turns = Turns()
+  private let caretMemory = CaretMemory()
   private var askedPermission = false
   /// 已确认回车真能发送的软件。用户可能把发送键改成了 ⌘↩，那时回车只是换行。
   private var returnKnownToSend: Set<String> = []
@@ -50,9 +51,9 @@ public final class SystemFieldBridge: FieldBridge {
 
   public func frontmostTarget() -> Target? {
     guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID else { return nil }
-    let pid = app.processIdentifier
+    let pid = app.processIdentifier, window = WindowLocator.frontWindowFrame(of: pid), exact = port.isTrusted() ? CaretLocator.caret(in: pid) : nil
     return Target(pid: pid, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
-                  windowFrame: WindowLocator.frontWindowFrame(of: pid))
+                  windowFrame: window, caret: exact ?? caretMemory.caret(app: app.bundleIdentifier, window: window), isCaretExact: exact != nil)
   }
 
   public var canFill: Bool { port.isTrusted() }
@@ -115,7 +116,7 @@ public final class SystemFieldBridge: FieldBridge {
   /// 带“勿记录”标记，且不同步到其他设备。剩下的误判靠“↑ 找回上一次”兜底。
   ///
   /// sending 为 true 时，只有读回来和译文完全一致才按发送：框里原来有草稿、用户切了聊天、软件改了文字，都不会发。
-  public func fill(_ text: String, into target: Target, replacingAll: Bool, sending: Bool) async -> FillResult {
+  public func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool) async -> FillResult {
     let blockLimit = sending ? blockLimit + .milliseconds(1500) : blockLimit
     guard port.isTrusted() else { return .needsPermission }
     // 拦不住回车就不填，否则连按两次回车会把没看过的内容发出去。
@@ -146,6 +147,9 @@ public final class SystemFieldBridge: FieldBridge {
     }
     if replacingAll {
       guard send(.selectAll, to: target) else { clipboard.settle(); return .targetChanged }
+      await pause(timing.afterSelectAll)
+    } else if erasing > 0 {
+      for _ in 0..<erasing { guard send(.deleteBackward, to: target) else { clipboard.settle(); return .targetChanged } }
       await pause(timing.afterSelectAll)
     }
     guard isFront(target) else { clipboard.settle(); return .targetChanged }

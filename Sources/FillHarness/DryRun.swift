@@ -147,6 +147,10 @@ final class DryRun {
     equal(all.text, "English", "整段替换的文字")
     equal(all.strokes, [.selectAll, .paste], "先全选再粘贴")
 
+    let digits = Rig(text: "3")
+    equal(await digits.fill("At 3 o'clock", erasing: 1).0, .filled, "前面打了数字")
+    equal(digits.text, "At 3 o'clock", "先删掉框里的数字，不重复")
+
     let append = Rig(text: "已有 ")
     equal(await append.fill("more").0, .filled, "追加")
     equal(append.text, "已有 more", "追加不动原有文字")
@@ -230,7 +234,13 @@ final class DryRun {
     equal(down(&f, 49, " "), .pass, "空格不会叫出浮条")
     equal(down(&f, 0, "a", .maskCommand), .pass, "⌘A 放行")
     equal(down(&f, 3, "f", .maskCommand), .search, "⌘F 是要搜索")
-    equal(down(&f, 45, "n"), .start, "第一个字母叫出浮条")
+    equal(down(&f, 20, "3"), .pass, "数字直接进输入框，和输入法一样")
+    equal(down(&f, 18, "1"), .pass, "数字接着进")
+    equal(down(&f, 45, "N", .maskShift), .pass, "大写字母不是在打拼音")
+    equal(f.digits, "", "中间隔了别的字，之前的数字不算")
+    equal(down(&f, 20, "3"), .pass, "又打一个数字")
+    equal(down(&f, 45, "n"), .start, "第一个小写字母叫出浮条")
+    equal(f.digits, "3", "带上紧挨着的数字")
     equal(down(&f, 34, "i"), .hold, "接着打的也存下")
     equal(f.verdict(key: 45, character: plain("n"), flags: [], isDown: false, isRepeat: false), .hold, "抬起跟着存")
     equal(down(&f, 36, "\r"), .swallow, "浮条还没出来时的回车吃掉")
@@ -249,6 +259,21 @@ final class DryRun {
     _ = down(&g, 45, "n")
     equal(down(&g, 53, "\u{1B}"), .escaped, "esc 退出搜索")
     equal(down(&g, 36, "\r"), .returned, "esc 取消拼音后，回车是单独的")
+
+    equal(g.shiftChanged(isDown: true), false, "按下 ⇧")
+    equal(g.shiftChanged(isDown: false), true, "单独按一下 ⇧ 是切换中英文")
+    _ = g.shiftChanged(isDown: true); _ = down(&g, 45, "N", .maskShift)
+    equal(g.shiftChanged(isDown: false), false, "⇧ 加字母不是切换")
+
+    equal(CaretLocator.usable(CGRect(x: 1543, y: 835, width: 0, height: 28), mainDisplayHeight: 982), CGRect(x: 1543, y: 119, width: 0, height: 28), "光标坐标换算")
+    equal(CaretLocator.usable(CGRect(x: 0, y: 982, width: 0, height: 0), mainDisplayHeight: 982), nil, "零高度的假光标不用")
+    let suite = "yitiao.dryrun.\(ProcessInfo.processInfo.processIdentifier)", store = UserDefaults(suiteName: suite)!
+    defer { store.removePersistentDomain(forName: suite) }
+    let memory = CaretMemory(defaults: store), chat = CGRect(x: 0, y: 0, width: 1500, height: 940)
+    equal(memory.caret(app: "com.tencent.xinWeChat", window: chat), CaretMemory.weChatGuess(chat), "微信先按布局估")
+    memory.learn(candidates: CGRect(x: 400, y: 40, width: 300, height: 76), window: chat, app: "com.tencent.xinWeChat")
+    equal(memory.caret(app: "com.tencent.xinWeChat", window: chat.offsetBy(dx: 10, dy: 20)), CGRect(x: 410, y: 140, width: 0, height: 20), "记住候选窗位置，窗口移动了跟着走")
+    equal(memory.caret(app: "other", window: chat), nil, "没学过的软件不瞎猜")
 
     let event = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)!
     let copy = TypingTap.marked(event)
@@ -567,10 +592,10 @@ private final class Rig {
 
   var clipboard: ClipboardSnapshot? { ClipboardSnapshot.take(from: pasteboard) }
 
-  func fill(_ text: String, replacingAll: Bool = false, sending: Bool = false) async -> (FillResult, Int) {
+  func fill(_ text: String, replacingAll: Bool = false, erasing: Int = 0, sending: Bool = false) async -> (FillResult, Int) {
     started = .now
     let start = started
-    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, sending: sending)
+    let result = await bridge.fill(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending)
     let ms = start.duration(to: .now).ms
     await idle()
     return (result, ms)
@@ -602,6 +627,7 @@ private final class Rig {
     switch stroke {
     case .selectAll: selected = true
     case .moveRight: selected = false
+    case .deleteBackward: if !text.isEmpty { text.removeLast() }
     case .send:
       if returnIsNewline { text += "\n" } else { sent.append(text); text = "" }
     case .copy: writeCopy?(pasteboard)
