@@ -463,6 +463,15 @@ struct Rig {
     gate.startedEnglish(); gate.toggledMode(in: "a"); #expect(gate.isArmed("a"))
   }
 
+  /// 键盘交给浮条、再交回去，系统都会说输入法变了。
+  @Test func 输入法没真换_就不忘记在打英文() {
+    let rules = AppRules(), gate = AutoOpenGate(rules: rules); rules.apps = [AppRule(id: "a")]; gate.isOn = true
+    gate.inputSourceChanged(to: "拼音"); gate.startedEnglish()
+    gate.inputSourceChanged(to: "拼音"); gate.inputSourceChanged(to: nil); #expect(!gate.isArmed("a"), "没换，还记着在打英文")
+    gate.toggledMode(in: "a"); #expect(gate.isArmed("a"), "按 ⇧ 回到中文，马上能出来")
+    gate.startedEnglish(); gate.inputSourceChanged(to: "五笔"); #expect(gate.isArmed("a"), "真换了就重新判断")
+  }
+
   // MARK: 按回车直接发送
 
   @Test func 默认只填入_打开开关才发送() async {

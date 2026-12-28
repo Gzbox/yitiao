@@ -15,6 +15,8 @@ public final class AutoOpenGate {
   private var switchedToEnglish: Set<String> = []
   /// 按 ⇧ 切换过几次。用来认出切换之前安排的检查。
   public private(set) var toggles = 0
+  /// 正在用的输入法。
+  private var inputSource: String?
   /// 现在位于最前的软件。
   public var currentApp: String?
 
@@ -31,6 +33,13 @@ public final class AutoOpenGate {
   public func leftApp() { isSearching = false; inputModeChanged() }
   public func startedEnglish() { typesEnglish = true }
   public func inputModeChanged() { typesEnglish = false; misjudged = false }
+  /// 系统说输入法变了。键盘每次交给浮条、再交回去，系统都会这么说，其实没变；真换了才重新判断。
+  /// 不核对的话，刚看出输入法停在英文就又忘了：每个英文词都要被收走再还回去，按 ⇧ 回到中文时还会记反。
+  public func inputSourceChanged(to id: String?) {
+    guard let id, id != inputSource else { return }
+    if inputSource != nil { inputModeChanged() }
+    inputSource = id
+  }
   /// 用户在这个软件里单独按了一下 ⇧。
   public func toggledMode(in app: String?) {
     toggles += 1

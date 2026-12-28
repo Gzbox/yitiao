@@ -104,6 +104,7 @@ final class Runner {
   private func frontPID() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
   private func checkFront() {
+    if someoneIsHere() { interrupt("有人在用电脑"); return }
     guard let front = NSWorkspace.shared.frontmostApplication, !allowed.contains(front.processIdentifier) else { return }
     interrupt("前台变成了“\(front.localizedName ?? "未知")”")
   }

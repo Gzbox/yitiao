@@ -40,6 +40,7 @@ while let flag = rest.popFirst() {
   case "--short": autoPart = .short
   case "--send": autoPart = .send
   case "--mixed": autoPart = .mixed
+  case "--unaware": autoPart = .unaware
   case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"

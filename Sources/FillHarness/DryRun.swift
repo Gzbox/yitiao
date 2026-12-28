@@ -332,7 +332,9 @@ final class DryRun {
     equal(again?.type, .keyDown, "换过标记还是按下")
 
     // 浮条刚接过键盘时，最新的字母先留着。n=45 i=34 空格=49 退格=51
-    func keys(_ list: [(CGKeyCode, Bool)]) -> [CGEvent] { list.compactMap { CGEvent(keyboardEventSource: nil, virtualKey: $0.0, keyDown: $0.1) } }
+    // 用独立的来源，此刻真按着 ⌃ 也不会让字母变成控制字符。
+    let clean = CGEventSource(stateID: .privateState)
+    func keys(_ list: [(CGKeyCode, Bool)]) -> [CGEvent] { list.compactMap { CGEvent(keyboardEventSource: clean, virtualKey: $0.0, keyDown: $0.1) } }
     equal(TypingTap.countBeforeLastLetter(keys([(45, true), (45, false), (34, true), (34, false)])), 2, "放出前面的，留下最后一个字母")
     equal(TypingTap.countBeforeLastLetter(keys([(45, true), (34, true), (45, false), (49, true), (49, false)])), 1, "选词的空格跟着字母一起留")
     equal(TypingTap.countBeforeLastLetter(keys([(45, true), (34, true), (51, true)])), 1, "退格也跟着字母")

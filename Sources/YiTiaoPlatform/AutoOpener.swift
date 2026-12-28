@@ -28,6 +28,7 @@ public final class AutoOpener: NSObject {
     HeldKeys.liftLeftovers()
     frontApp = NSWorkspace.shared.frontmostApplication
     gate.currentApp = frontApp.flatMap(identify)
+    gate.inputSourceChanged(to: Self.inputSource())
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(appActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
     NSWorkspace.shared.notificationCenter.addObserver(
@@ -65,7 +66,7 @@ public final class AutoOpener: NSObject {
     gate.quit((notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication).flatMap(identify))
   }
 
-  @objc private func inputSourceChanged() { gate.inputModeChanged(); tap?.moved(); refresh() }
+  @objc private func inputSourceChanged() { gate.inputSourceChanged(to: Self.inputSource()); tap?.moved(); refresh() }
 
   /// 只在指定软件位于最前时才监听按键，别处完全不参与。
   private func refresh() {
@@ -208,6 +209,12 @@ public final class AutoOpener: NSObject {
       kAXSliderRole, kAXPopUpButtonRole, kAXMenuRole, kAXMenuItemRole, kAXMenuBarRole, kAXImageRole, kAXBrowserRole,
     ] as [String]
     return role.map { !notText.contains($0) } ?? true
+  }
+
+  private static func inputSource() -> String? {
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+          let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+    return Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String
   }
 
   /// 正用着英文键盘布局，说明用户就想直接打外文。
