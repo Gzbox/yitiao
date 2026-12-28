@@ -26,6 +26,11 @@ public final class BarPanelController: BarPresenter {
     panel.onKeyChange = { [weak self] in self?.keyChanged() }
     view.onResize = { [weak self] in self?.position() }
     view.onDrag = { [weak self] in self?.drag(by: $0, ended: $1) }
+    // 本程序没有激活，修饰键事件不一定会派发到输入框，在派发之前看最可靠。
+    _ = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown]) { [weak self] event in
+      if let self, panel.isKeyWindow { view.input.watch(event) }
+      return event
+    }
     observe()
   }
 
@@ -58,6 +63,7 @@ public final class BarPanelController: BarPresenter {
     isHiding = true
     panel.orderOut(nil)
     isHiding = false
+    view.input.backToChinese()
     // session 总是先改 phase 再调 hide，所以这里上报不会被当成“点了别处”。
     session.keyboardLost()
   }

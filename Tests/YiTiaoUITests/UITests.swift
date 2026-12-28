@@ -81,6 +81,61 @@ func makeInput() -> (ScriptedInput, Log) {
   return (input, Log(input))
 }
 
+func shift(_ down: Bool, at time: TimeInterval, _ others: NSEvent.ModifierFlags = []) -> NSEvent {
+  NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: others.union(down ? .shift : []), timestamp: time, windowNumber: 0,
+                   context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56)!
+}
+extension OriginalTextView {
+  func tapShift(held: TimeInterval = 0.08, _ others: NSEvent.ModifierFlags = []) { watch(shift(true, at: 1, others)); watch(shift(false, at: 1 + held, others)) }
+  func press(_ text: String) { for letter in text { let event = key(String(letter)); watch(event); keyDown(with: event) } }
+}
+
+@MainActor @Suite(.serialized) struct 句子里夹英文 {
+  @Test func 按一下切英文_再按一下回中文() {
+    let (input, log) = makeInput(); input.script = { $0.mark("w") }
+    input.commit("我用"); input.tapShift(); #expect(input.typesEnglish)
+    input.press("iPhone 15"); #expect(input.string == "我用iPhone 15"); #expect(log.reports.last == .init(text: "我用iPhone 15", composing: false))
+    input.tapShift(); #expect(!input.typesEnglish)
+    input.press("w"); #expect(input.hasMarkedText()); #expect(input.string == "我用iPhone 15w")
+  }
+
+  @Test func 打了一半的字母原样上屏() async {
+    let (input, log) = makeInput(); input.commit("用"); input.mark("i phone")
+    input.tapShift(); input.press("s"); #expect(input.string == "用iphones"); #expect(!input.hasMarkedText())
+    input.tapShift(); input.mark("ce'shi"); input.tapShift()
+    for _ in 0..<40 where input.hasMarkedText() { try? await Task.sleep(for: .milliseconds(20)) }
+    #expect(input.string == "用iphonesceshi"); #expect(log.reports.last == .init(text: "用iphonesceshi", composing: false))
+  }
+
+  @Test func 输入法自己上屏了_不重复() async {
+    let (input, _) = makeInput(); input.mark("ap p"); input.tapShift(); input.commit("app")
+    try? await Task.sleep(for: .milliseconds(150)); input.press("s"); #expect(input.string == "apps")
+  }
+
+  @Test func 不是单独按的不算() {
+    let (input, _) = makeInput(); input.script = { $0.commit("N") }
+    input.watch(shift(true, at: 1)); let n = key("N", .shift); input.watch(n); input.keyDown(with: n); input.watch(shift(false, at: 1.1)); #expect(!input.typesEnglish)
+    input.tapShift(held: 0.7); #expect(!input.typesEnglish)
+    input.tapShift(.command); #expect(!input.typesEnglish)
+  }
+
+  @Test func 英文时回车和快捷键照常() {
+    let (input, log) = makeInput(); input.script = { $0.doCommand(by: #selector(NSResponder.insertNewline(_:))) }
+    input.tapShift(); input.press("a"); input.keyDown(with: key("\r")); #expect(log.returns == 1); #expect(input.string == "a")
+    #expect(input.performKeyEquivalent(with: key("v", .command))); #expect(input.actions == ["paste"])
+  }
+
+  @Test func 输入法停在英文_按一下就能回中文() {
+    let (input, _) = makeInput(); input.script = { $0.commit("n") }
+    input.press("n"); input.tapShift(); #expect(!input.typesEnglish)
+    input.script = { $0.mark("n") }; input.press("n"); input.commit("你"); input.tapShift(); #expect(input.typesEnglish)
+  }
+
+  @Test func 收起后从中文开始() {
+    let (input, _) = makeInput(); input.tapShift(); input.backToChinese(); #expect(!input.typesEnglish)
+  }
+}
+
 @MainActor @Suite(.serialized) struct 合成态 {
   @Test func 拼音不算进原文_选定后才算() {
     let (input, log) = makeInput()

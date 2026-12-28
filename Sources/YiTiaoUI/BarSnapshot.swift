@@ -4,8 +4,9 @@ import YiTiaoCore
 /// 不开窗口，把浮条当前状态画成 PNG。真实背景是半透明材质，离屏画不出来，这里用纯色代替；光标也不会画出来。
 public enum BarSnapshot {
   /// composing 是还没选定的拼音，接在原文后面显示。
-  public static func png(session: BarSession, dark: Bool, composing: String = "", scale: CGFloat = 2) -> Data? {
+  public static func png(session: BarSession, dark: Bool, composing: String = "", english: Bool = false, scale: CGFloat = 2) -> Data? {
     let bar = BarView(session: session, progressDelay: nil)
+    if english { bar.input.shiftTapped() }
     if !composing.isEmpty {
       let end = NSRange(location: (composing as NSString).length, length: 0)
       bar.input.setMarkedText(composing, selectedRange: end, replacementRange: NSRange(location: NSNotFound, length: 0))

@@ -52,9 +52,9 @@ func fresh() -> BarSession {
   s.hotkeyPressed(); return s
 }
 func settle() async { try? await Task.sleep(for: .milliseconds(80)) }
-func save(_ name: String, _ s: BarSession, composing: String = "") {
+func save(_ name: String, _ s: BarSession, composing: String = "", english: Bool = false) {
   for dark in [false, true] {
-    let data = BarSnapshot.png(session: s, dark: dark, composing: composing)!
+    let data = BarSnapshot.png(session: s, dark: dark, composing: composing, english: english)!
     try! data.write(to: out.appending(path: "\(name)-\(dark ? "深色" : "浅色").png"))
   }
   print(name, s.phase, s.primaryAction, s.notice?.text ?? "-")
@@ -85,3 +85,6 @@ func auto(sends: Bool = false) -> BarSession {
 s = auto(); s.textChanged(full, composing: false); await settle(); save("14-自动打开", s)
 s = auto(sends: true); s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
 s = auto(sends: true); bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)
+let mixed = "周五前把 PRD 发给 Kevin"
+translator.answers[mixed] = "Send the PRD to Kevin by Friday"
+s = auto(); s.textChanged(mixed, composing: false); await settle(); save("18-夹英文", s, english: true)

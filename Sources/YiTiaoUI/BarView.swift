@@ -98,6 +98,7 @@ final class BarView: NSView {
     }
     input.onReturn = { [session] in session.returnPressed() }
     input.onEscape = { [session] in session.escapePressed() }
+    input.onModeChange = { [weak self] in self?.render() }
     input.onUp = { [weak self] in
       guard let self, session.upPressed() else { return false }
       render()
@@ -241,8 +242,9 @@ final class BarView: NSView {
     case .copyPending: ("翻完就复制…", "翻译完成后自动复制")
     case .copyByClick: ("", "")
     }
-    actionLabel.stringValue = text
-    actionLabel.setAccessibilityLabel(spoken)
+    let english = input.typesEnglish
+    actionLabel.stringValue = (english ? "⇧ 回中文   " : "") + text
+    actionLabel.setAccessibilityLabel((english ? "正在打英文，按上档键回到中文。" : "") + spoken)
     actionLabel.isHidden = action == .copyByClick
     actionLabel.textColor = action == .copyByReturn && isBlank ? .tertiaryLabelColor : .secondaryLabelColor
     copyButton.isHidden = action != .copyByClick || isBlank
