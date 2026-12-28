@@ -99,6 +99,7 @@ final class BarView: NSView {
     input.onReturn = { [session] in session.returnPressed() }
     input.onEscape = { [session] in session.escapePressed() }
     input.onModeChange = { [weak self] in self?.render() }
+    input.onInputMethodToggle = { [session] in session.inputMethodToggled() }
     input.onUp = { [weak self] in
       guard let self, session.upPressed() else { return false }
       render()

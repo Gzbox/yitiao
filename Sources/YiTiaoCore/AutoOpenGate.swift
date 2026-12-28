@@ -11,8 +11,7 @@ public final class AutoOpenGate {
   public private(set) var typesEnglish = false
   /// 刚才当成打英文、把字还了回去，结果输入法在打中文。再碰到拿不准的，宁可把浮条显示出来。
   private(set) var misjudged = false
-  /// 用户在这些软件里按 ⇧ 切到了英文。输入法给每个软件各记一份中英文状态，浮条那份不会跟着变，
-  /// 所以要替它记着：切到英文的软件里，字母直接留在原处。
+  /// 用户在这些软件里按 ⇧ 切到了英文：字母直接留在原处。在浮条里按的，输入法多半也跟着切，一样要记。
   private var switchedToEnglish: Set<String> = []
   /// 按 ⇧ 切换过几次。用来认出切换之前安排的检查。
   public private(set) var toggles = 0

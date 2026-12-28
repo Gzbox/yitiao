@@ -131,6 +131,13 @@ extension OriginalTextView {
     input.script = { $0.mark("n") }; input.press("n"); input.commit("你"); input.tapShift(); #expect(input.typesEnglish)
   }
 
+  @Test func 输入法也切了才上报() async {
+    let (input, _) = makeInput(); var toggles = 0; input.onInputMethodToggle = { toggles += 1 }
+    func tap() { let now = ProcessInfo.processInfo.systemUptime; input.watch(shift(true, at: now - 0.08)); input.watch(shift(false, at: now)) }
+    try? await Task.sleep(for: .milliseconds(20)); tap(); input.press("ls"); try? await Task.sleep(for: .milliseconds(120)); #expect(toggles == 0)
+    tap(); _ = input.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil); try? await Task.sleep(for: .milliseconds(120)); #expect(toggles == 1)
+  }
+
   @Test func 收起后从中文开始() {
     let (input, _) = makeInput(); input.tapShift(); input.backToChinese(); #expect(!input.typesEnglish)
   }

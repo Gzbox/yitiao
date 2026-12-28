@@ -211,6 +211,9 @@ public final class BarSession {
 
   // MARK: 打字与翻译
 
+  /// 在浮条里按 ⇧，输入法自己也切换了。回到原来的软件，它还是这个状态。
+  public func inputMethodToggled() { autoOpen.toggledMode(in: autoOpen.currentApp) }
+
   public func textChanged(_ text: String, composing: Bool) {
     guard phase == .editing || phase == .waitingToFill || phase == .detached else { return }
     if isProbing {

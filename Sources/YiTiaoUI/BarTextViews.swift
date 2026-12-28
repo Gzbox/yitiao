@@ -107,9 +107,13 @@ class OriginalTextView: PlainTextView {
   /// 大于 0 时表示一次改动还没做完，中间状态不往外报。
   private var changeDepth = 0
   /// 单独按一下 ⇧ 切到了英文：字母不经过输入法，直接上屏。
-  /// 输入法收不收得到浮条里的 ⇧ 不一定，所以由浮条自己管，每次打开都从中文开始。
+  /// 输入法响不响应浮条里的 ⇧ 不一定，所以由浮条自己管，每次打开都从中文开始。
   private(set) var typesEnglish = false { didSet { if typesEnglish != oldValue { onModeChange?() } } }
   var onModeChange: (() -> Void)?
+  /// 单独按 ⇧ 之后输入法马上有动静：它也切换了。
+  var onInputMethodToggle: (() -> Void)?
+  /// 输入法上一次来问光标位置、改内容的时刻。
+  private var inputMethodActedAt: TimeInterval = 0
   /// 单独按下 ⇧ 的时刻。中间按了别的就清掉。
   private var shiftDownAt: TimeInterval?
   /// 没切英文，字母却没经过拼音就上了屏：输入法自己停在英文。
@@ -183,13 +187,20 @@ class OriginalTextView: PlainTextView {
     onChange?(committedText, hasMarkedText())
   }
 
+  override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+    inputMethodActedAt = ProcessInfo.processInfo.systemUptime
+    return super.firstRect(forCharacterRange: range, actualRange: actualRange)
+  }
+
   override func insertText(_ string: Any, replacementRange: NSRange) {
+    inputMethodActedAt = ProcessInfo.processInfo.systemUptime
     if expectsPinyin, let text = string as? String, text.count == 1, text.allSatisfy(\.isASCII) { imeTypesEnglish = true }
     changing { super.insertText(string, replacementRange: replacementRange) }
   }
 
   override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
     imeTypesEnglish = false
+    inputMethodActedAt = ProcessInfo.processInfo.systemUptime
     changing { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
   }
 
@@ -211,7 +222,14 @@ class OriginalTextView: PlainTextView {
     if event.modifierFlags.contains(.shift) { shiftDownAt = event.timestamp; return }
     guard let began = shiftDownAt else { return }
     shiftDownAt = nil
-    if event.timestamp - began < 0.5 { shiftTapped() }
+    guard event.timestamp - began < 0.5 else { return }
+    shiftTapped()
+    // 它不是从浮条这里知道的，动静可能比这个事件还早一点。实测几毫秒内就有。
+    let released = event.timestamp
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(40))
+      if let self, inputMethodActedAt > released - 0.005 { onInputMethodToggle?() }
+    }
   }
 
   func shiftTapped() {
@@ -254,7 +272,8 @@ class OriginalTextView: PlainTextView {
     // 系统键位表里 ⇧↩ 和 ↩ 是同一个命令，只能自己记住有没有按着 ⇧。
     if typesEnglish, let text = Self.character(of: event) {
       commitLetters()
-      insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+      // 直接找父类，不算输入法的动静。
+      changing { super.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
       return
     }
     pressedShift = event.modifierFlags.contains(.shift)
