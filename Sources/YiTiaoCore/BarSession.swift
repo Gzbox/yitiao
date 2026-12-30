@@ -21,7 +21,6 @@ public final class BarSession {
     /// 用回车复制时浮条还占着键盘，早点让出来，用户才能按 ⌘V。不能立刻让：连按的第二下回车会落进聊天框。
     public var copiedNoticeWithKeyboard: Duration = .milliseconds(700)
     public var undeliveredNotice: Duration = .seconds(8)
-    public var notSentNotice: Duration = .seconds(4)
     /// 按下发送后，等这么久聊天框才清空。
     public var sendSettle: Duration = .milliseconds(40)
     /// 按回车时译文还差一点，等这么短用户感觉不到，算看过。
@@ -66,6 +65,8 @@ public final class BarSession {
   @ObservationIgnored public var onTypesEnglish: (() -> Void)?
   /// 译文刚填进输入框、还没发出去。
   @ObservationIgnored public var onFilled: (() -> Void)?
+  /// 填好了但没替用户发送。第二个参数是填进了哪里。
+  @ObservationIgnored public var onNotSent: ((NotSent, Target) -> Void)?
   public let rules: AppRules
   public let autoOpen: AutoOpenGate
 
@@ -217,6 +218,8 @@ public final class BarSession {
       await bridge.collapseSelection(in: target)
       guard turn == generation else { return }
     case .nothing: notice = Self.nothingFound
+    case .empty: notice = Notice("输入框是空的，直接在这里打")
+    case .unrecognized: notice = Notice("没认出打好的字。光标放到最后再试，或直接在这里打")
     case .needsPermission: notice = Self.permission("要先在系统设置里允许译条，才能带入文字")
     case .clipboardDenied: notice = Notice("系统设置里不允许译条读剪贴板，没法带入。可以直接在这里打字")
     // 用户已经去了别的软件，再显示浮条会抢走他正在用的键盘。
@@ -467,10 +470,11 @@ public final class BarSession {
       finish()
       if !untranslated { onFilled?() }
       return
-    case .filledNotSent:
+    case .filledNotSent(let why):
+      // 字已经填好了，浮条没事可做。留着只会挡住输入框，还耽误接着打下一句。
+      finish()
       onFilled?()
-      notice = Notice("已填入，没替你发送。看一眼输入框，再自己发出去")
-      leaveForManualPaste(for: timing.notSentNotice)
+      onNotSent?(why, target)
       return
     default: break
     }
@@ -487,10 +491,10 @@ public final class BarSession {
   }
 
   /// 接下来要用户自己粘贴，所以键盘留在原来的软件里。
-  private func leaveForManualPaste(for delay: Duration? = nil) {
+  private func leaveForManualPaste() {
     phase = .detached
     presenter?.show(near: target, takingKeyboard: false)
-    closeLater(after: delay ?? timing.undeliveredNotice)
+    closeLater(after: timing.undeliveredNotice)
   }
 
   public func escapePressed() {

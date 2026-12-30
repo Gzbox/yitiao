@@ -27,7 +27,8 @@ public final class Toast {
     panel.contentView = background
   }
 
-  public func show(_ text: String, near target: Target?) {
+  public func show(_ text: String, near target: Target?, for duration: Duration = .milliseconds(1400)) {
+    hiding?.cancel()
     label.stringValue = text
     label.sizeToFit()
     let size = CGSize(width: label.frame.width + 24, height: label.frame.height + 14)
@@ -36,16 +37,23 @@ public final class Toast {
     let screen = NSScreen.screens.first { around.map($0.frame.intersects) ?? $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
     let area = screen?.visibleFrame ?? .zero
     panel.setFrame(Self.frame(size: size, caret: target?.caret, window: target?.windowFrame, area: area), display: true)
-    panel.alphaValue = 1
+    setAlpha(1, in: 0)
     panel.orderFrontRegardless()
     NSAccessibility.post(
       element: panel, notification: .announcementRequested,
       userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-    hiding?.cancel()
-    hiding = Task { [panel] in
-      try? await Task.sleep(for: .milliseconds(1400))
-      if !Task.isCancelled { panel.orderOut(nil) }
+    hiding = Task { [weak self] in
+      try? await Task.sleep(for: duration)
+      guard !Task.isCancelled else { return }
+      self?.setAlpha(0, in: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.2)
+      try? await Task.sleep(for: .milliseconds(250))
+      if !Task.isCancelled { self?.panel.orderOut(nil) }
     }
+  }
+
+  /// 淡出到一半又要显示时，直接设透明度拦不住，要用零时长的动画顶掉。
+  private func setAlpha(_ alpha: CGFloat, in seconds: TimeInterval) {
+    NSAnimationContext.runAnimationGroup { $0.duration = seconds; panel.animator().alphaValue = alpha }
   }
 
   /// 光标下面放得下就放下面，否则放上面；不知道光标在哪就放在窗口下方居中。

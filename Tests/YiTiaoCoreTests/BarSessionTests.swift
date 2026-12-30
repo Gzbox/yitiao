@@ -63,7 +63,7 @@ struct Rig {
   let session: BarSession, bar: FakePresenter
   init(timeout: Duration = .seconds(5)) {
     var t = BarSession.Timing()
-    t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80); t.notSentNotice = .milliseconds(80)
+    t.debounce = .milliseconds(10); t.translationTimeout = timeout; t.copiedNotice = .milliseconds(10); t.copiedNoticeWithKeyboard = .milliseconds(10); t.undeliveredNotice = .milliseconds(80);
     t.blankClose = .milliseconds(30); t.probeLimit = .milliseconds(80)
     session = BarSession(bridge: bridge, translator: translator, timing: t)
     bar = FakePresenter(session); session.presenter = bar
@@ -495,11 +495,20 @@ struct Rig {
     r.session.returnPressed(); await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.sends == [false])
   }
 
-  @Test func 核对不上没发送_说明并把键盘留给聊天框() async {
-    let r = autoRig(sends: true); r.bridge.fillResult = .filledNotSent
-    await r.openAndType("你好"); r.session.returnPressed(); await r.until("提示") { r.session.notice != nil }
-    #expect(r.session.phase == .detached); #expect(!r.session.hasKeyboard)
-    await r.until("提示收起") { r.session.phase == .closed }
+  @Test func 核对不上没发送_说明原因并马上收起_不耽误打下一句() async {
+    let r = autoRig(sends: true); r.bridge.fillResult = .filledNotSent(.otherText)
+    var told: [NotSent] = []; r.session.onNotSent = { why, target in told.append(why); #expect(target == r.bridge.front) }
+    await r.openAndType("你好"); r.session.returnPressed(); await r.until("收起") { r.session.phase == .closed }
+    #expect(told == [.otherText]); #expect(!r.session.hasKeyboard); #expect(r.session.notice == nil)
+    await r.openAndType("再见"); #expect(r.session.phase == .editing); #expect(r.session.canRestoreLast == false)
+  }
+
+  @Test func 终端里带入_空的和认不出的各有各的说法() async {
+    for (result, words) in [(BringInResult.empty, "空的"), (.unrecognized, "没认出")] {
+      let r = Rig(); r.bridge.bringInResult = result; r.session.hotkeyPressed(); r.session.hotkeyPressed()
+      await r.until("提示") { r.session.notice != nil }
+      #expect(r.session.notice?.text.contains(words) == true); #expect(r.session.phase == .editing)
+    }
   }
 
   // MARK: 按软件设置

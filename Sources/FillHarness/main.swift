@@ -25,6 +25,7 @@ var mode = "real"
 var argument = ""
 var terminalCommand: String?
 var terminalTexts: [String] = []
+var terminalTyped: String?, bringsIn = false, isShell = false
 /// “1/3” 表示只跑三份里的第一份，几份可以同时跑。
 var part: [Int] = []
 while let flag = rest.popFirst() {
@@ -42,6 +43,10 @@ while let flag = rest.popFirst() {
   case "--terminal": mode = "terminal"
   case "--command": terminalCommand = rest.popFirst()
   case "--text": terminalTexts += [rest.popFirst() ?? ""]
+  // 先在终端里打好这些字；加 --bring-in 就连按两次快捷键把它换成译文；--shell 照普通命令行的样子，不该发送。
+  case "--typed": terminalTyped = rest.popFirst()
+  case "--bring-in": bringsIn = true
+  case "--shell": isShell = true
   case "--unattended": isUnattended = true
   case "--short": autoPart = .short
   case "--send": autoPart = .send
@@ -70,7 +75,7 @@ case "auto":
 case "terminal":
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  Task { exit(await TerminalTest(count: count, command: terminalCommand, texts: terminalTexts).run()) }
+  Task { exit(await TerminalTest(count: count, command: terminalCommand, texts: terminalTexts, typed: terminalTyped, bringsIn: bringsIn, isShell: isShell).run()) }
   app.run()
 case "read":
   DryRun.printPasteboard(named: argument)

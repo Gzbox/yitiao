@@ -36,7 +36,9 @@ if let flag = CommandLine.arguments.firstIndex(of: "--demo"), flag + 1 < Command
   exit(0)
 }
 
-let bridge = FakeBridge(), translator = FakeTranslator(), presenter = FakePresenter()
+let bridge = FakeBridge(), translator = FakeTranslator()
+/// 每个浮条各用各的，否则上一个到时间自动收起时，会把下一个也关掉。
+var presenters: [FakePresenter] = []
 var timing = BarSession.Timing(); timing.debounce = .milliseconds(1); timing.copiedNotice = .seconds(60)
 let full = "明天下午的会能不能改到周四", part = "明天下午的会"
 let fullEN = "Can we move tomorrow afternoon’s meeting to Thursday?"
@@ -47,6 +49,8 @@ let out = URL(filePath: CommandLine.arguments[1])
 
 func fresh() -> BarSession {
   let s = BarSession(bridge: bridge, translator: translator, timing: timing)
+  let presenter = FakePresenter()
+  presenters.append(presenter)
   presenter.session = s; s.presenter = presenter
   translator.error = nil; bridge.bringInResult = .nothing; bridge.fillResult = .filled
   s.hotkeyPressed(); return s
@@ -78,13 +82,13 @@ s = fresh(); s.setLanguage(TargetLanguage.all[5]); await s.bringIn(); save("11-�
 let huge = String(repeating: "这一段特别长，用来看超出最大高度时能不能滚动。", count: 14)
 translator.answers[huge] = String(repeating: "This paragraph is very long and is used to check scrolling past the maximum height. ", count: 14)
 s = fresh(); s.textChanged(huge, composing: false); await settle(); save("13-超长滚动", s)
-bridge.app = "com.tencent.xinWeChat"
+bridge.app = "com.apple.Terminal"
 func auto(sends: Bool = false) -> BarSession {
   let s = fresh(); s.close(); s.rules.apps = [AppRule(id: bridge.app, sends: sends)]; s.autoOpen.isOn = true; s.openAutomatically(); return s
 }
 s = auto(); s.textChanged(full, composing: false); await settle(); save("14-自动打开", s)
 s = auto(sends: true); s.textChanged(full, composing: false); await settle(); save("15-自动打开且直接发送", s)
-s = auto(sends: true); bridge.fillResult = .filledNotSent; s.textChanged(full, composing: false); await settle(); await s.fill(); save("17-没替你发送", s)
+s = fresh(); bridge.bringInResult = .unrecognized; await s.bringIn(); save("17-终端里没认出来", s)
 let mixed = "周五前把 PRD 发给 Kevin"
 translator.answers[mixed] = "Send the PRD to Kevin by Friday"
 s = auto(); s.textChanged(mixed, composing: false); await settle(); save("18-夹英文", s, english: true)

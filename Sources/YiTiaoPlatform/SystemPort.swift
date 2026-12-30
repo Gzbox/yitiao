@@ -1,13 +1,16 @@
 import AppKit
 import ApplicationServices
+import os
 
 /// 要模拟的按键。
 package enum Stroke: Equatable, Sendable {
   case selectAll, copy, paste, moveRight, send, deleteBackward
+  /// 终端里的 ⌃U：从光标删到行首。
+  case clearLine
 
   /// 这是美式键位的键码。法语 AZERTY 等布局下位置不同，会按错键；中文输入法用的都是美式布局。
   var key: CGKeyCode {
-    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124; case .send: 36; case .deleteBackward: 51 }
+    switch self { case .selectAll: 0; case .copy: 8; case .paste: 9; case .moveRight: 124; case .send: 36; case .deleteBackward: 51; case .clearLine: 32 }
   }
 
   var flags: CGEventFlags {
@@ -16,6 +19,7 @@ package enum Stroke: Equatable, Sendable {
     case .selectAll, .copy, .paste: [.maskCommand, CGEventFlags(rawValue: 0x8)]
     // 真实方向键自带这两个标记。
     case .moveRight: [.maskNumericPad, .maskSecondaryFn]
+    case .clearLine: [.maskControl, CGEventFlags(rawValue: 0x1)]
     case .send, .deleteBackward: []
     }
   }
@@ -37,17 +41,22 @@ package struct SystemPort {
   /// 开始拦回车，最多拦这么久。拦不了返回 nil。
   package var blockReturns: @MainActor (Duration, ReturnMode) -> ReturnBlocking?
   /// 终端里光标前后的字，往前最多看这么多。
-  package var terminalText: @MainActor (pid_t, Int) -> TerminalInput.Around?
+  package var terminalText: @MainActor (pid_t, Int) async -> TerminalInput.Around?
+  /// 记一笔成没成、为什么，留在本机的系统日志里。绝不能带用户写的内容。
+  package var note: @MainActor (String) -> Void
 
   package init(isTrusted: @escaping @MainActor () -> Bool, frontmostPID: @escaping @MainActor () -> pid_t?,
                hasOwnKeyWindow: @escaping @MainActor () -> Bool, heldModifiers: @escaping @MainActor () -> CGEventFlags,
                activate: @escaping @MainActor (pid_t) -> Void, press: @escaping @MainActor (Stroke, pid_t) -> Bool,
                blockReturns: @escaping @MainActor (Duration, ReturnMode) -> ReturnBlocking?,
-               terminalText: @escaping @MainActor (pid_t, Int) -> TerminalInput.Around? = { _, _ in nil }) {
+               terminalText: @escaping @MainActor (pid_t, Int) async -> TerminalInput.Around? = { _, _ in nil },
+               note: @escaping @MainActor (String) -> Void = { _ in }) {
     self.isTrusted = isTrusted; self.frontmostPID = frontmostPID; self.hasOwnKeyWindow = hasOwnKeyWindow
     self.heldModifiers = heldModifiers; self.activate = activate; self.press = press; self.blockReturns = blockReturns
-    self.terminalText = terminalText
+    self.terminalText = terminalText; self.note = note
   }
+
+  private static let log = Logger(subsystem: "local.yitiao.app", category: "fill")
 
   package static let live = SystemPort(
     isTrusted: { AXIsProcessTrusted() },
@@ -60,7 +69,8 @@ package struct SystemPort {
     activate: { NSRunningApplication(processIdentifier: $0)?.activate() },
     press: post,
     blockReturns: { ReturnKeyTap(limit: $0, mode: $1) },
-    terminalText: { TerminalInput.around(in: $0, reach: $1) }
+    terminalText: { pid, reach in await Task.detached { TerminalInput.around(in: pid, reach: reach) }.value },
+    note: { log.notice("\($0, privacy: .public)") }
   )
 
   private static func post(_ stroke: Stroke, to pid: pid_t) -> Bool {

@@ -22,6 +22,10 @@ public enum BringInResult: Equatable, Sendable {
   case text(String)
   /// 没取到文字：框是空的，或键盘不在输入框里，两者分不清。
   case nothing
+  /// 确定框是空的。
+  case empty
+  /// 终端里没认出对话框，或者光标不在最后。
+  case unrecognized
   /// 框里有图片或文件，替换会丢内容。
   case hasAttachments(String?)
   case needsPermission
@@ -35,12 +39,32 @@ public enum FillResult: Equatable, Sendable {
   case filled
   /// 已填入，核对过框里就是这句，并替用户按了发送。
   case sent
-  /// 已填入，但框里还有别的内容或没法核对，没有发送。
-  case filledNotSent
+  /// 已填入，没有发送。
+  case filledNotSent(NotSent)
   /// 等到超时也没有软件来取译文。
   case notConsumed
   case needsPermission
   case targetChanged
+}
+
+/// 为什么没替用户发送。
+public enum NotSent: Equatable, Sendable {
+  case otherText
+  case notDialog
+  case cannotCheck
+  case leftApp
+  /// 按了回车，字还在框里。
+  case notAccepted
+
+  public var message: String {
+    switch self {
+    case .otherText: "已填入，没发送：框里还有别的字"
+    case .notDialog: "已填入，没发送：这里像是命令行"
+    case .cannotCheck: "已填入，没发送：没法确认框里只有这句"
+    case .leftApp: "已填入，没发送：你刚才切到了别处"
+    case .notAccepted: "已填入，按了回车也没发出去"
+    }
+  }
 }
 
 /// 从别的软件取字、往别的软件填字。

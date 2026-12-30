@@ -32,7 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     rules.defaultLanguage = Preferences.language
     rules.apps = Preferences.appRules
     rules.onChange = { Preferences.language = rules.defaultLanguage; Preferences.appRules = rules.apps }
+    // 0.1.3 及更早没设过时默认有微信，从这一版起默认是空的。记下来，以后就只看用户自己的列表。
+    Preferences.appRules = rules.apps
     session.autoOpen.isOn = Preferences.autoOpen
+    session.onNotSent = { [weak self] why, target in self?.toast.show(why.message, near: target, for: .seconds(3)) }
     translator.onOfferDownload = { [weak self] in self?.showDownload(for: $0) }
     statusMenu = StatusMenu(
       session: session, openBar: { [weak self] in self?.openBar() },

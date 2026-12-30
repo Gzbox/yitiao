@@ -167,7 +167,7 @@ final class DryRun {
   }
 
   private func terminalChecks() async {
-    func holds(_ text: String, _ before: String, _ after: String = "\n────") -> Bool { TerminalInput.holdsOnly(text, .init(before: before, after: after)) }
+    func holds(_ text: String, _ before: String, _ after: String = "\n────") -> Bool { TerminalInput.check(text, .init(before: before, after: after)) == .onlyThis }
     equal(holds("Hello there", "旧内容\n❯\u{A0}Hello there"), true, "提示符后面正好是这句")
     equal(holds("Hello there my friend", "❯ Hello there\n  my friend"), true, "折成两行")
     equal(holds("a\nb", "› a\n  b"), true, "本来就有换行")
@@ -182,6 +182,60 @@ final class DryRun {
     equal(holds("Hello", "[Pasted text #1 +3 lines]"), false, "长文被折叠成一个标记")
     equal(holds("Hello", ""), false, "什么都读不到")
     equal(holds("", "❯ "), false, "没有字")
+
+    // 用户自己先放进框里的东西，跟这句一起发。
+    equal(holds("Hello there", "❯\u{A0}/review Hello there"), true, "前面是 /命令")
+    equal(holds("Hello there", "❯\u{A0}/plugin:do-it\n  Hello there"), true, "命令后面折了行")
+    equal(holds("Hello", "❯\u{A0}[Image #1] Hello"), true, "前面有图片")
+    equal(holds("Hello", "❯\u{A0}/fix [Image #1] [Image #12] @src/a-b.swift Hello"), true, "命令、图片、文件都有")
+    equal(holds("Hello", "❯\u{A0}/review 草稿 Hello"), false, "命令后面还有草稿")
+    equal(holds("Hello", "❯\u{A0}/usr/bin/rm Hello"), false, "路径不是命令")
+    equal(holds("Hello", "❯\u{A0}[Pasted text #1 +9 lines] Hello"), false, "用户之前贴的长文算草稿")
+    equal(holds("Hello", "❯\u{A0}第一行\n  > /x Hello"), false, "草稿里的引用符号不是提示符")
+
+    // 命令行的提示符也常是 ❯。
+    func check(_ before: String, _ after: String) -> TerminalInput.Check { TerminalInput.check("Hello", .init(before: before, after: after)) }
+    equal(check("~/code\n❯ Hello", ""), .notDialog, "命令行的 ❯ 不发")
+    equal(check("~/code\n❯ Hello", "\n\n"), .notDialog, "命令行下面是空的也不发")
+    equal(check("────────\n❯ Hello", "\n"), .onlyThis, "上面有边框就是对话框")
+    equal(check("❯ Hello", "\n────────\n 状态"), .onlyThis, "下面有边框也是")
+    equal(check("❯\u{A0}Hello", "\n"), .onlyThis, "后面跟不换行空格的是 Claude Code")
+    equal(check("❯\u{A0}Hello", "\n  第二行草稿\n────"), .otherText, "光标下面一行还有草稿")
+    equal(check("› Hello", "\n\n  状态"), .onlyThis, "Codex 没有边框")
+    equal(check("──────── 译条 ──\n❯ Hello", "\n"), .onlyThis, "边框上写着会话名也认得")
+    equal(check("❯\u{A0}Hello", "\n──────── 译条 ──\n 状态\n────────"), .onlyThis, "下边框写着字，下面的状态栏不算草稿")
+    equal(TerminalInput.check("Hello", nil), .unreadable, "读不到")
+
+    // 折叠起来的长文。
+    func folded(_ before: String, _ collapses: Bool = true) -> TerminalInput.Check { TerminalInput.check("Hello", .init(before: before, after: "\n────"), collapses: collapses) }
+    equal(folded("❯\u{A0}[Pasted text #1 +3 lines]"), .onlyThis, "Claude Code 的折叠标记")
+    equal(folded("› [Pasted Content 1234 chars]"), .onlyThis, "Codex 的折叠标记")
+    equal(folded("❯\u{A0}/review [Pasted text #2]"), .onlyThis, "命令加折叠标记")
+    equal(folded("❯\u{A0}[Pasted text #1] [Pasted text #2]"), .otherText, "前面还有一段用户贴的")
+    equal(folded("❯\u{A0}[Pasted text #1]", false), .notSeen, "贴之前就有标记，分不清是谁的")
+    equal(TerminalInput.endsCollapsed(.init(before: "❯\u{A0}[Pasted text #1 +3 lines] ", after: "")), true, "认得出框里已有标记")
+    equal(TerminalInput.endsCollapsed(.init(before: "❯\u{A0}见 [1]", after: "")), false, "普通方括号不是")
+
+    // 带入。汉字占两格，第二格读出来是空字符。
+    func draft(_ before: String, _ after: String = "\n────") -> TerminalInput.Draft { TerminalInput.draft(in: .init(before: before, after: after)) }
+    let line = String(repeating: "─", count: 30)
+    equal(draft("❯\u{A0}你\0好\0吗\0"), .text("你好吗"), "汉字后面的空字符去掉")
+    equal(draft("❯\u{A0}看\0 PRD\0ok"), .text("看 PRD ok"), "没写过的格子是空格")
+    equal(draft("\(line)\n❯\u{A0}一\0二\0三\0四\0五\0六\0七\0八\0九\0十\0一\0二\0\n  接\0着\0"), .text("一二三四五六七八九十一二接着"), "折的行接回去")
+    equal(draft("\(line)\n❯\u{A0}短\0\n  另\0一\0行\0"), .text("短\n另一行"), "自己换的行留着")
+    equal(draft("\(line)\n❯\u{A0}please look at this long\n  sentence"), .text("please look at this long sentence"), "英文折行补空格")
+    equal(draft("❯\u{A0}", "试试问点什么\n────"), .empty, "灰色提示不算字")
+    equal(draft("❯\u{A0}你好", "后面\n────"), .unknown, "光标不在最后")
+    equal(draft("❯\u{A0}第一行\n  "), .text("第一行"), "光标在新的空行上")
+    equal(draft("❯\u{A0}看这个 [Image #1]"), .hasAttachments, "有图片就不替换")
+    equal(draft("me@mac ~ % ls"), .unknown, "命令行不碰")
+    equal(draft("~\n❯ ls", "\n"), .unknown, "命令行的 ❯ 也不碰")
+
+    let caret = CGRect(x: 300, y: 200, width: 0, height: 18), window = CGRect(x: 100, y: 100, width: 800, height: 600)
+    let last = LastCaret(pid: 7, window: window, caret: caret)
+    equal(last.caret(pid: 7, window: window.offsetBy(dx: 10, dy: -20)), caret.offsetBy(dx: 10, dy: -20), "终端答不上时用上次的光标位置，跟着窗口走")
+    equal(last.caret(pid: 7, window: window.insetBy(dx: 10, dy: 0)), nil, "窗口大小变了就不用")
+    equal(last.caret(pid: 8, window: window), nil, "换了程序不用")
   }
 
   private func terminalSends() async {
@@ -200,18 +254,79 @@ final class DryRun {
     equal(rig.clipboard, rig.original, "发送后剪贴板也恢复")
 
     let draft = Rig(text: "草稿 ", app: "com.googlecode.iterm2")
-    equal(await draft.fill("Hello", sending: true).0, .filledNotSent, "终端里有草稿就不发")
+    equal(await draft.fill("Hello", sending: true).0, .filledNotSent(.otherText), "终端里有草稿就不发")
     equal(draft.strokes, [.paste], "没发成也不全选")
     let shell = Rig(app: "com.googlecode.iterm2")
     shell.prompt = "me@mac ~ % "
-    equal(await shell.fill("rm it", sending: true).0, .filledNotSent, "命令行里不发")
+    equal(await shell.fill("rm it", sending: true).0, .filledNotSent(.notDialog), "命令行里不发")
     equal(shell.sent, [], "没有当命令执行")
     let newline = Rig(app: "com.googlecode.iterm2")
     newline.returnIsNewline = true
-    equal(await newline.fill("Hello", sending: true).0, .filledNotSent, "回车只换行时如实说没发")
-    let whole = Rig(text: "一屏历史", app: "com.googlecode.iterm2")
-    equal(await whole.bridge.bringIn(from: whole.target), .nothing, "终端里不带入整屏历史")
-    equal(whole.strokes, [], "也不按全选")
+    equal(await newline.fill("Hello", sending: true).0, .filledNotSent(.notAccepted), "回车只换行时如实说没发")
+    equal(newline.sent, [], "没有发出去")
+
+    let command = Rig(text: "/review ", app: "com.googlecode.iterm2")
+    equal(await command.fill("Hello", sending: true).0, .sent, "先打了 /命令，跟这句一起发")
+    equal(command.sent, ["/review Hello"], "命令和译文都在")
+
+    let quickShell = Rig(app: "com.googlecode.iterm2")
+    quickShell.prompt = "~/code\n❯ "; quickShell.below = ""
+    let refused = await quickShell.fill("rm it", sending: true)
+    equal(refused.0, .filledNotSent(.notDialog), "命令行的提示符是 ❯ 也不发")
+    equal(quickShell.sent, [], "没有当命令执行")
+    expect(refused.1 < 600, "看清楚了就马上说，不白等", "\(refused.1) ms")
+
+    let busy = Rig(app: "com.googlecode.iterm2")
+    busy.blindLooks = 40
+    equal(await busy.fill("Hello", sending: true).0, .sent, "终端忙、一时答不上来，等它")
+    let blind = Rig(app: "com.googlecode.iterm2")
+    blind.blindLooks = .max
+    equal(await blind.fill("Hello", sending: true).0, .filledNotSent(.cannotCheck), "一直读不到就不发")
+
+    let long = String(repeating: "This is a long paragraph. ", count: 30)
+    let folded = Rig(app: "com.googlecode.iterm2")
+    folded.draws = { $0.count > 400 ? "[Pasted text #1 +3 lines]" : $0 }
+    equal(await folded.fill(long, sending: true).0, .sent, "长文折叠成标记也发")
+    equal(folded.sent, [long], "发的是全文")
+    let theirs = Rig(text: "用户贴的", app: "com.googlecode.iterm2")
+    theirs.draws = { _ in "[Pasted text #1 +3 lines]" }
+    equal(await theirs.fill(long, sending: true).0, .filledNotSent(.cannotCheck), "框里原来就有标记，不发")
+
+    let secret = "A private sentence"
+    let noted = Rig(text: "草稿", app: "com.googlecode.iterm2")
+    _ = await noted.fill(secret, sending: true)
+    _ = await noted.fill(secret)
+    equal(noted.notes.count, 1, "没发送时记一笔，正常填入不记")
+    expect(noted.notes.allSatisfy { $0.contains("otherText") && !$0.contains("private") && !$0.contains("草稿") }, "日志里有原因、没有内容", noted.notes.joined())
+
+    // 带入已经打好的字，再整段换成译文。
+    let typed = Rig(text: "明天下午的会\n改到周四", app: "com.googlecode.iterm2")
+    equal(await typed.bridge.bringIn(from: typed.target), .text("明天下午的会改到周四"), "终端里带入已打好的字")
+    equal(typed.strokes, [], "带入时不碰框里的字")
+    equal(typed.clipboard, typed.original, "也不碰剪贴板")
+    await typed.bridge.collapseSelection(in: typed.target)
+    equal(typed.strokes, [], "取消时也不用做什么")
+    equal(await typed.fill("Move it to Thursday", replacingAll: true, sending: true).0, .sent, "换成译文并发送")
+    equal(typed.sent, ["Move it to Thursday"], "原来的字清干净了")
+    equal(typed.strokes, [.clearLine, .clearLine, .clearLine, .paste, .send], "一行一行删，删干净就停")
+    let stuck = Rig(text: "明天", app: "com.googlecode.iterm2")
+    stuck.ignoresClear = true
+    _ = await stuck.bridge.bringIn(from: stuck.target)
+    equal(await stuck.fill("Tomorrow", replacingAll: true, sending: true).0, .notConsumed, "删不掉就不贴")
+    equal(stuck.text, "明天", "原来的字还在")
+    let swapped = Rig(text: "明天", app: "com.googlecode.iterm2")
+    _ = await swapped.bridge.bringIn(from: swapped.target)
+    swapped.text = "另一段草稿"
+    equal(await swapped.fill("Tomorrow", replacingAll: true).0, .notConsumed, "框里换成了别的字就不删")
+    equal(swapped.text, "另一段草稿", "别的草稿还在")
+    let inShell = Rig(text: "ls", app: "com.googlecode.iterm2")
+    inShell.prompt = "~\n❯ "; inShell.below = ""
+    equal(await inShell.bridge.bringIn(from: inShell.target), .unrecognized, "命令行里的字不带入")
+    equal(await inShell.fill("list", replacingAll: true).0, .notConsumed, "也不去删它")
+    equal(inShell.text, "ls", "命令行里的字还在")
+    let blank = Rig(app: "com.googlecode.iterm2")
+    blank.placeholder = "试试问点什么"
+    equal(await blank.bridge.bringIn(from: blank.target), .empty, "空框如实说是空的")
   }
 
   /// 刚发送过、之后没人碰过的框是空的，不用再核对。只要有一点拿不准，就回到全选核对。
@@ -234,7 +349,7 @@ final class DryRun {
     rig.bridge.fieldTouched()
     equal(known(rig), false, "有人动过就重新核对")
     rig.text = "用户打的 "
-    equal(await rig.fill("Three", sending: true).0, .filledNotSent, "动过之后框里有草稿，不发")
+    equal(await rig.fill("Three", sending: true).0, .filledNotSent(.otherText), "动过之后框里有草稿，不发")
     equal(known(rig), false, "没发成，框里还有字")
     rig.text = ""
     _ = await rig.fill("Four", sending: true)
@@ -278,7 +393,7 @@ final class DryRun {
     equal(rig.clipboard, rig.original, "发送后剪贴板也恢复")
 
     let draft = Rig(text: "还没写完的草稿 ")
-    equal(await draft.fill("Hello", sending: true).0, .filledNotSent, "框里有草稿就不发")
+    equal(await draft.fill("Hello", sending: true).0, .filledNotSent(.otherText), "框里有草稿就不发")
     equal(draft.sent, [], "草稿没有被发出去")
     equal(draft.text, "还没写完的草稿 Hello", "草稿和译文都在")
     equal(draft.selected, false, "核对后取消全选")
@@ -290,7 +405,7 @@ final class DryRun {
 
     let altered = Rig()
     altered.alters = { $0.uppercased() }
-    equal(await altered.fill("Hello", sending: true).0, .filledNotSent, "软件改动了文字就不发")
+    equal(await altered.fill("Hello", sending: true).0, .filledNotSent(.cannotCheck), "软件改动了文字就不发")
     equal(altered.sent, [], "改动过的没有发出去")
 
     let lines = Rig()
@@ -299,16 +414,16 @@ final class DryRun {
 
     let newline = Rig()
     newline.returnIsNewline = true
-    equal(await newline.fill("Hello", sending: true).0, .filledNotSent, "回车只换行时如实说没发")
+    equal(await newline.fill("Hello", sending: true).0, .filledNotSent(.notAccepted), "回车只换行时如实说没发")
 
     let away = Rig()
     away.onStroke = { [unowned away] in if $0 == .copy { away.front = 1 } }
-    equal(await away.fill("Hello", sending: true).0, .filledNotSent, "核对时切走了就不发")
+    equal(await away.fill("Hello", sending: true).0, .filledNotSent(.leftApp), "核对时切走了就不发")
     equal(away.sent, [], "切走后没有发送")
 
     let denied = Rig()
     denied.behavior = .alwaysDeny
-    equal(await denied.fill("Hello", sending: true).0, .filledNotSent, "读不了剪贴板就没法核对，不发")
+    equal(await denied.fill("Hello", sending: true).0, .filledNotSent(.cannotCheck), "读不了剪贴板就没法核对，不发")
 
     let plain = Rig()
     _ = await plain.fill("Hello")
@@ -404,7 +519,9 @@ final class DryRun {
 
     equal(CaretLocator.usable(CGRect(x: 1543, y: 835, width: 0, height: 28), mainDisplayHeight: 982), CGRect(x: 1543, y: 119, width: 0, height: 28), "光标坐标换算")
     equal(CaretLocator.usable(CGRect(x: 0, y: 982, width: 0, height: 0), mainDisplayHeight: 982), nil, "零高度的假光标不用")
-    let suite = "yitiao.dryrun.\(ProcessInfo.processInfo.processIdentifier)", store = UserDefaults(suiteName: suite)!
+    // 名字固定：系统删不干净偏好文件，每次换名字会越留越多。
+    let suite = "yitiao.dryrun", store = UserDefaults(suiteName: suite)!
+    store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
     let memory = CaretMemory(defaults: store), chat = CGRect(x: 0, y: 0, width: 1500, height: 940)
     equal(memory.caret(app: "com.tencent.xinWeChat", window: chat), CaretMemory.weChatGuess(chat), "微信先按布局估")
@@ -738,7 +855,7 @@ private final class Rig {
   let pasteboard = NSPasteboard.withUniqueName()
   let target: Target
   /// 终端里：框里的字之前是什么、空框时光标后面的灰字、多少个字折一行。
-  var prompt = "上一条回答\n────\n❯\u{A0}", placeholder = "", wrap = 40
+  var prompt = "上一条回答\n────\n❯\u{A0}", placeholder = "", wrap = 40, below = "\n────\n  状态栏"
   let original: ClipboardSnapshot
   private(set) var bridge: SystemFieldBridge!
 
@@ -748,6 +865,12 @@ private final class Rig {
   var ignoresPaste = false
   /// 有的用户把发送键改成了 ⌘↩，回车只换行。
   var returnIsNewline = false
+  var ignoresClear = false
+  /// 终端里框中的字实际画成什么样，比如长文折叠成一个标记。
+  var draws: (String) -> String = { $0 }
+  /// 终端忙，头几次问它都答不上来。
+  var blindLooks = 0
+  private(set) var notes: [String] = []
   var alters: ((String) -> String)?
   private(set) var sent: [String] = []
   var writeCopy: ((NSPasteboard) -> Void)?
@@ -794,10 +917,12 @@ private final class Rig {
         return returns.last
       },
       terminalText: { [unowned self] _, _ in
-        var lines: [String] = [], rest = Substring(self.text)
+        if blindLooks > 0 { blindLooks -= 1; return nil }
+        var lines: [String] = [], rest = Substring(draws(self.text))
         while !rest.isEmpty { lines.append(String(rest.prefix(wrap))); rest = rest.dropFirst(wrap) }
-        return .init(before: prompt + lines.joined(separator: "\n  "), after: (self.text.isEmpty ? placeholder : "") + "\n────\n  状态栏")
-      })
+        return .init(before: prompt + lines.joined(separator: "\n  "), after: (self.text.isEmpty ? placeholder : "") + below)
+      },
+      note: { [unowned self] in notes.append($0) })
     bridge = SystemFieldBridge(pasteboard: pasteboard, port: port, accessBehavior: { [unowned self] in behavior })
   }
 
@@ -841,6 +966,9 @@ private final class Rig {
     case .selectAll: selected = true
     case .moveRight: selected = false
     case .deleteBackward: if !text.isEmpty { text.removeLast() }
+    case .clearLine:
+      guard !ignoresClear else { return }
+      if text.last == "\n" { text.removeLast() } else { while let last = text.last, last != "\n" { text.removeLast() } }
     case .send:
       if returnIsNewline { text += "\n" } else { sent.append(text); text = "" }
     case .copy: writeCopy?(pasteboard)
