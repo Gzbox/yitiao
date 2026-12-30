@@ -31,6 +31,10 @@ enum SettingsSnapshot {
       for (name, readiness) in states {
         save(SettingsView(model: model(readiness), maxHeight: 2000), "settings-\(name)-\(suffix)", dark: dark, to: directory)
       }
+      let empty = model(states[3].1)
+      empty.autoOpens = true
+      empty.session.rules.apps = []
+      save(SettingsView(model: empty, maxHeight: 2000), "settings-no-app-\(suffix)", dark: dark, to: directory)
       let auto = model(states[3].1)
       auto.autoOpens = true
       auto.session.rules.apps.append(AppRule(id: "com.apple.MobileSMS", sends: true, language: TargetLanguage.all[1]))
@@ -46,7 +50,7 @@ enum SettingsSnapshot {
   private static func model(_ readiness: Readiness) -> SettingsModel {
     let translator = AppleTranslator()
     let session = BarSession(bridge: NoBridge(), translator: translator)
-    session.rules.apps = [AppRule(id: "com.tencent.xinWeChat")]
+    session.rules.apps = readiness.accessibility ? [AppRule(id: "com.apple.Terminal")] : []
     return SettingsModel(session: session, translator: translator, readiness: readiness, updates: Updates(isLive: false), isLive: false) {}
   }
 

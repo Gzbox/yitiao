@@ -30,6 +30,8 @@ final class SettingsModel {
   private(set) var clipboardWasEmpty = false
   private(set) var askedAccessibility = false
   private(set) var loginItemFailed = false
+  /// 打开设置时还有没准备好的。
+  let wasIncomplete: Bool
 
   @ObservationIgnored private let translator: AppleTranslator
   @ObservationIgnored private let openPermissionSettings: () -> Void
@@ -41,6 +43,7 @@ final class SettingsModel {
     openPermissionSettings: @escaping () -> Void
   ) {
     self.session = session; self.translator = translator; self.readiness = readiness
+    wasIncomplete = readiness.missingCount > 0
     self.updates = updates; self.isLive = isLive; self.openPermissionSettings = openPermissionSettings
   }
 
@@ -132,6 +135,8 @@ struct SettingsView: View {
   private var form: some View {
     Form {
       Section { usage }
+      // 没准备好就用不了，先办这几件。办完也留在原处，免得用户点到一半它自己跑了。
+      if model.wasIncomplete { readinessSection }
       appsSection
       Section {
         LabeledContent("打开浮条") {
@@ -142,7 +147,7 @@ struct SettingsView: View {
             recorder(.toggleAutoOpen)
           } label: {
             Text("开关自动打开")
-            Text("只管眼前的软件。和国内朋友聊天时按一下就不译。")
+            Text("只管眼前的软件。这会儿想直接打中文，按一下就不译。")
           }
         }
         Toggle("登录时自动启动", isOn: $model.opensAtLogin)
@@ -163,19 +168,8 @@ struct SettingsView: View {
           }
         }
       }
-      Section {
-        if model.readiness.missingCount == 0 {
-          ReadinessRow(
-            title: "都准备好了", isReady: true,
-            detail: "已经允许填入和使用剪贴板，\(model.language.name)语言包也下载好了，断网也能翻译。", button: nil, action: {})
-        } else {
-          accessibilityRow
-          clipboardRow
-          languagePackRow
-        }
-      } header: {
-        if model.readiness.missingCount > 0 { Text("准备情况（还差 \(model.readiness.missingCount) 项）") }
-      } footer: {
+      if !model.wasIncomplete { readinessSection }
+      Section {} footer: {
         Text("翻译在本机完成。你写的内容不会发到网上，也不会存到硬盘。")
           .font(.callout).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -184,6 +178,22 @@ struct SettingsView: View {
     .formStyle(.grouped)
     .scrollBounceBehavior(.basedOnSize)
     .frame(width: 520)
+  }
+
+  private var readinessSection: some View {
+    Section {
+      if model.readiness.missingCount == 0 {
+        ReadinessRow(
+          title: "都准备好了", isReady: true,
+          detail: "已经允许填入和使用剪贴板，\(model.language.name)语言包也下载好了，断网也能翻译。", button: nil, action: {})
+      } else {
+        accessibilityRow
+        clipboardRow
+        languagePackRow
+      }
+    } header: {
+      if model.readiness.missingCount > 0 { Text("先做完这几步（还差 \(model.readiness.missingCount) 项）") }
+    }
   }
 
   /// 每个软件一行，各设各的；最后一行管没列出来的。
@@ -236,11 +246,13 @@ struct SettingsView: View {
       .fixedSize()
     } footer: {
       VStack(alignment: .leading, spacing: 4) {
+        if model.autoOpens, !rules.apps.contains(where: \.autoOpens) {
+          Text(rules.apps.isEmpty ? "还没选软件。点“添加软件…”，选你要在里面打外文的那个。" : "还没有勾选“自动打开”的软件。").foregroundStyle(.orange)
+        } else if model.autoOpens, !model.readiness.accessibility {
+          Text("要先允许上面的“填入译文”，自动打开才有效。").foregroundStyle(.orange)
+        }
         if rules.apps.contains(where: \.sends) {
           Text("直接发送前会核对输入框：里面只有这句译文才发，有草稿或对不上就只填入。")
-        }
-        if model.autoOpens, !model.readiness.accessibility {
-          Text("要先允许下面的“填入译文”，自动打开才有效。").foregroundStyle(.orange)
         }
       }
       .font(.callout).foregroundStyle(.secondary)

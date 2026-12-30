@@ -25,10 +25,12 @@ enum Preferences {
     set { UserDefaults.standard.set(newValue, forKey: autoOpenKey) }
   }
 
-  /// 没设过时只有微信：一打字就打开，按回车只填入。
+  /// 默认谁也不选，由用户自己加。0.1.3 及更早默认有微信，已经靠它自动打开的人不能忽然失灵。
   static var appRules: [AppRule] {
     get {
-      guard let data = UserDefaults.standard.data(forKey: appRulesKey) else { return [AppRule(id: "com.tencent.xinWeChat")] }
+      guard let data = UserDefaults.standard.data(forKey: appRulesKey) else {
+        return hasLaunched && autoOpen ? [AppRule(id: "com.tencent.xinWeChat")] : []
+      }
       return (try? JSONDecoder().decode([AppRule].self, from: data)) ?? []
     }
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: appRulesKey) }
