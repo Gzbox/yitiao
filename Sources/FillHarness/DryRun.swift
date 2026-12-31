@@ -206,6 +206,19 @@ final class DryRun {
     equal(check("❯\u{A0}Hello", "\n──────── 译条 ──\n 状态\n────────"), .onlyThis, "下边框写着字，下面的状态栏不算草稿")
     equal(TerminalInput.check("Hello", nil), .unreadable, "读不到")
 
+    // Claude 提问时“自己写答案”的那一行。版式取自 Claude Code 2.1.354。
+    let options = "❯\u{A0}问我\n────────\n  Ask · 方案\n\n  用哪个？\n    1. 甲\n       第一个\n    2. 乙\n       第二个\n", hints = "\n\n  ↑/↓ to navigate · enter to submit"
+    equal(check(options + "  ❯ 3. Hello", hints), .onlyThis, "提问里自己写的答案")
+    equal(check(options + "\0\0❯\03.\0Hello", "\0\0\0" + hints), .onlyThis, "没写过的格子读出来是空字符")
+    equal(TerminalInput.check("Hello there my friend", .init(before: options + "  ❯ 3. Hello there\n       my friend", after: hints)), .onlyThis, "答案折成两行")
+    equal(check(options + "  ❯ 3. 先写了 Hello", hints), .otherText, "答案里还有别的字")
+    equal(check(options + "  ❯ 3. Hello", " 后面还有" + hints), .otherText, "答案后面还有字")
+    equal(check(options + "  ❯ 3. [✔] Hello", "\n       Submit" + hints), .multipleChoice, "多选题的回车不是提交")
+    equal(check("❯\u{A0}引用：\n  ❯ 3. Hello", "\n────"), .otherText, "草稿里抄来的选项不算")
+    equal(check("~\n  ❯ 3. Hello", "\n"), .notDialog, "上面没有别的选项，不是提问")
+    let shape = TerminalInput.shape(.init(before: "密码 abc123\n  ❯ 3. Hello", after: "\n────────"))
+    equal(shape, "汉汉_aaa99(9) / __❯_9._a(12) ▏(0) / ────────(边框)", "日志里只有字符的种类")
+
     // 折叠起来的长文。
     func folded(_ before: String, _ collapses: Bool = true) -> TerminalInput.Check { TerminalInput.check("Hello", .init(before: before, after: "\n────"), collapses: collapses) }
     equal(folded("❯\u{A0}[Pasted text #1 +3 lines]"), .onlyThis, "Claude Code 的折叠标记")
@@ -230,6 +243,13 @@ final class DryRun {
     equal(draft("❯\u{A0}看这个 [Image #1]"), .hasAttachments, "有图片就不替换")
     equal(draft("me@mac ~ % ls"), .unknown, "命令行不碰")
     equal(draft("~\n❯ ls", "\n"), .unknown, "命令行的 ❯ 也不碰")
+
+    // 问光标在哪：答得上就用，答不上不干等。
+    let quick = await CaretLocator.look(in: 1, within: .milliseconds(200)) { _ in .init(role: "AXTextArea", caret: CGRect(x: 1, y: 2, width: 0, height: 16)) }
+    equal(quick?.caret, CGRect(x: 1, y: 2, width: 0, height: 16), "答得上")
+    let asked = ContinuousClock.now
+    let slow = await CaretLocator.look(in: 1, within: .milliseconds(60)) { _ in Thread.sleep(forTimeInterval: 0.6); return .init(role: "AXTextArea") }
+    equal(slow == nil, true, "太慢就当没答上"); equal(asked.duration(to: .now) < .milliseconds(300), true, "不干等")
 
     let caret = CGRect(x: 300, y: 200, width: 0, height: 18), window = CGRect(x: 100, y: 100, width: 800, height: 600)
     let last = LastCaret(pid: 7, window: window, caret: caret)

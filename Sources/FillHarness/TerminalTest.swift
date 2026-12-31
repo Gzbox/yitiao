@@ -19,11 +19,13 @@ final class TerminalTest {
   private let typed: String?, bringsIn: Bool
   /// 提示符照普通命令行的样子来，这时不该发送。
   private let isShell: Bool
+  /// 先让对方提问，在“自己写答案”那一行里填。
+  private let isAnswer: Bool
   private let folder = FileManager.default.temporaryDirectory.appending(path: "yitiao-terminal-\(getpid())")
   private var received: URL { folder.appending(path: "received") }
 
-  init(count: Int, command: String?, texts: [String], typed: String?, bringsIn: Bool, isShell: Bool) {
-    self.count = count; self.command = command; self.typed = typed; self.bringsIn = bringsIn; self.isShell = isShell
+  init(count: Int, command: String?, texts: [String], typed: String?, bringsIn: Bool, isShell: Bool, isAnswer: Bool = false) {
+    self.count = count; self.command = command; self.typed = typed; self.bringsIn = bringsIn; self.isShell = isShell; self.isAnswer = isAnswer
     self.texts = texts.isEmpty ? [
       "Hello there", "Could we move tomorrow’s meeting to Thursday?",
       "I have to make an unplanned trip to Shanghai and won’t be back until Wednesday evening, and two of the documents are still missing, so I’m worried I wouldn’t be able to explain things properly in the meeting.",
@@ -61,6 +63,11 @@ final class TerminalTest {
         guard front?.processIdentifier == terminal.processIdentifier, current == window, !someoneIsHere() else {
           print("被打断：最前面是 \(front?.localizedName ?? "?")，窗口 \(current ?? "?")（自己开的是 \(window)），有人在用 \(someoneIsHere())")
           return 3
+        }
+        if isAnswer {
+          _ = tell("tell current session of current window to write text \"问我\" newline NO"); await sleep(400)
+          _ = tell("tell current session of current window to write text (ASCII character 13) newline NO"); await sleep(3000)
+          for _ in 0..<2 { _ = tell("tell current session of current window to write text ((ASCII character 27) & \"[B\") newline NO"); await sleep(300) }
         }
         if let typed {
           _ = tell("tell current session of current window to write text \"\(typed)\" newline NO")
@@ -104,7 +111,7 @@ final class TerminalTest {
     }
     bridge.finish()
     users?.write(to: .general)
-    print("\(isShell ? "命令行里不发" : bringsIn ? "带入再发送" : typed.map { "先打了“\($0)”" } ?? "终端直接发送")：成功 \(times.count) 次，失败 \(failures.count) 次；按回车到发出 \(times.sorted()) 毫秒，到浮条淡完 \(gone.sorted()) 毫秒")
+    print("\(isShell ? "命令行里不发" : isAnswer ? "回答提问" : bringsIn ? "带入再发送" : typed.map { "先打了“\($0)”" } ?? "终端直接发送")：成功 \(times.count) 次，失败 \(failures.count) 次；按回车到发出 \(times.sorted()) 毫秒，到浮条淡完 \(gone.sorted()) 毫秒")
     return failures.isEmpty ? 0 : 1
   }
 

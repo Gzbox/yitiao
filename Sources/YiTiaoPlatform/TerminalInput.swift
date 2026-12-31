@@ -22,6 +22,8 @@ nonisolated package enum TerminalInput {
     case otherText
     /// 光标前是这句，但不像对话框，多半是命令行。
     case notDialog
+    /// Claude 问的多选题，回车不是提交。
+    case multipleChoice
     /// 光标前不是这句：还没画出来，或者被改了样子。
     case notSeen
     case unreadable
@@ -36,7 +38,7 @@ nonisolated package enum TerminalInput {
     guard let rest = dropping(text, from: around.before) ?? (collapses ? droppingCollapsed(from: around.before) : nil) else { return .notSeen }
     guard let field = field(endingWith: rest, around) else { return .notDialog }
     guard isLastWord(around), isOwnToken(clean(field.lines.joined(separator: " "))) else { return .otherText }
-    return .onlyThis
+    return field.isMultipleChoice ? .multipleChoice : .onlyThis
   }
 
   package static func endsCollapsed(_ around: Around?) -> Bool { around.map { droppingCollapsed(from: $0.before) != nil } ?? false }
@@ -110,14 +112,22 @@ nonisolated package enum TerminalInput {
   /// 对话框的提示符。命令行的 $、% 不算：把一句英文当命令执行没有意义，还可能惹祸。
   private static let prompts: Set<Character> = ["❯", "›", ">"]
 
-  private struct Field { var lines: [String], width: Int? }
+  private struct Field { var lines: [String], width: Int?, isMultipleChoice = false }
 
   /// 从提示符后面到 text 末尾的几行。认不出是对话框时返回 nil。
   private static func field(endingWith text: Substring, _ around: Around) -> Field? {
     var lines: [String] = []
     let all = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     for (index, line) in all.enumerated().reversed().prefix(40) {
-      guard let prompt = promptIndex(in: line) else { lines.insert(String(line), at: 0); continue }
+      guard let prompt = promptIndex(in: line) else {
+        if let row = answerRow(line), !around.after.split(whereSeparator: \.isNewline).contains(where: isBorder),
+           all[..<index].suffix(40).contains(where: { optionNumber($0) == row.number - 1 }) {
+          lines.insert(String(row.answer), at: 0)
+          return Field(lines: lines, width: nil, isMultipleChoice: row.isMultipleChoice)
+        }
+        lines.insert(String(line), at: 0)
+        continue
+      }
       let after = line[line.index(after: prompt)...], above = index > 0 ? all[index - 1] : ""
       let below = around.after.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).dropFirst().first(where: isBorder)
       // 很多人的命令行提示符也是 ❯。Claude Code 的后面跟着不换行空格，上下还有边框线。
@@ -136,6 +146,47 @@ nonisolated package enum TerminalInput {
       if isLine(line[index]) { spaces = 0 } else if isBlank(line[index]), spaces == 0 { spaces += 1 } else { return nil }
     }
     return nil
+  }
+
+  /// Claude 提问时“自己写答案”的那一行：缩进两格，写作“❯ 3. 写的话”，多选题是“❯ 3. [✔] 写的话”。
+  /// 它没有边框，上面一定还有别的选项。
+  private static func answerRow(_ line: Substring) -> (number: Int, isMultipleChoice: Bool, answer: Substring)? {
+    var rest = line.drop(while: isBlank)
+    guard line.distance(from: line.startIndex, to: rest.startIndex) >= 2, rest.popFirst() == "❯", let first = rest.popFirst(), isBlank(first),
+          let number = popNumber(&rest) else { return nil }
+    if let next = rest.first, isBlank(next) { rest.removeFirst() }
+    let isMultipleChoice = rest.first == "[" && rest.dropFirst(2).first == "]"
+    return (number, isMultipleChoice, isMultipleChoice ? rest.dropFirst(3) : rest)
+  }
+
+  private static func optionNumber(_ line: Substring) -> Int? {
+    var rest = line.drop(while: isBlank)
+    return rest.startIndex == line.startIndex ? nil : popNumber(&rest)
+  }
+
+  /// 取下开头的“3.”。
+  private static func popNumber(_ rest: inout Substring) -> Int? {
+    let digits = rest.prefix { ("0"..."9").contains($0) }
+    guard !digits.isEmpty, digits.count <= 2, rest.dropFirst(digits.count).first == "." else { return nil }
+    rest = rest.dropFirst(digits.count + 1)
+    return Int(digits)
+  }
+
+  /// 光标附近几行长什么样，只分辨是哪类字符，看不出写了什么。没认出对话框时记进日志，好知道漏了哪种界面。
+  package static func shape(_ around: Around) -> String {
+    func kind(_ character: Character) -> Character {
+      if prompts.contains(character) || ".[]".contains(character) { return character }
+      if character == "\u{A0}" { return "⍽" }
+      if isLine(character) { return "─" }
+      if isBlank(character) { return "_" }
+      if character.isNumber { return "9" }
+      if character.isLetter { return character.isASCII ? "a" : "汉" }
+      return "·"
+    }
+    func line(_ text: Substring) -> String { String(text.prefix(8).map(kind)) + (isBorder(text) ? "(边框)" : "(\(text.count))") }
+    let before = around.before.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).suffix(4).map(line)
+    let after = around.after.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(4).map(line)
+    return before.joined(separator: " / ") + " ▏" + after.joined(separator: " / ")
   }
 
   /// 光标后面没有字了：这一行没有，到输入框的下边框为止也没有。

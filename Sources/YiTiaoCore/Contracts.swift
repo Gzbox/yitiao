@@ -18,6 +18,15 @@ public struct Target: Equatable, Sendable {
   }
 }
 
+/// 打开之前问到的光标位置。
+public enum CaretAnswer: Equatable, Sendable {
+  case at(CGRect)
+  /// 那个软件不提供。
+  case nowhere
+  /// 它正忙，没来得及答。
+  case noAnswer
+}
+
 public enum BringInResult: Equatable, Sendable {
   case text(String)
   /// 没取到文字：框是空的，或键盘不在输入框里，两者分不清。
@@ -51,6 +60,8 @@ public enum FillResult: Equatable, Sendable {
 public enum NotSent: Equatable, Sendable {
   case otherText
   case notDialog
+  /// Claude 问的多选题：回车只是选到下一项，提交要用户自己来。
+  case multipleChoice
   case cannotCheck
   case leftApp
   /// 按了回车，字还在框里。
@@ -59,7 +70,8 @@ public enum NotSent: Equatable, Sendable {
   public var message: String {
     switch self {
     case .otherText: "已填入，没发送：框里还有别的字"
-    case .notDialog: "已填入，没发送：这里像是命令行"
+    case .notDialog: "已填入，没认出这是对话框，要发请按 ↩"
+    case .multipleChoice: "已填入。这是多选题，选好后自己提交"
     case .cannotCheck: "已填入，没发送：没法确认框里只有这句"
     case .leftApp: "已填入，没发送：你刚才切到了别处"
     case .notAccepted: "已填入，按了回车也没发出去"
@@ -70,6 +82,8 @@ public enum NotSent: Equatable, Sendable {
 /// 从别的软件取字、往别的软件填字。
 public protocol FieldBridge: AnyObject {
   func frontmostTarget() -> Target?
+  /// 同上，光标位置已经问过了，不再问一遍。
+  func frontmostTarget(caret: CaretAnswer) -> Target?
   /// 全选并复制 target 当前输入框的内容，保持全选，恢复用户剪贴板。调用前浮条已让出键盘。
   func bringIn(from target: Target) async -> BringInResult
   /// 取消 bringIn 留下的全选，光标放到末尾。
@@ -97,6 +111,7 @@ public protocol FieldBridge: AnyObject {
 }
 
 extension FieldBridge {
+  public func frontmostTarget(caret: CaretAnswer) -> Target? { frontmostTarget() }
   public var onSend: (() -> Void)? { get { nil } set {} }
   public func checksBySelecting(in target: Target, replacingAll: Bool, erasing: Int) -> Bool { true }
   public func watchField(_ on: Bool) {}

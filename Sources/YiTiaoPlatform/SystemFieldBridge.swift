@@ -49,6 +49,9 @@ public final class SystemFieldBridge: FieldBridge {
   private var broughtIn: String?
   /// 这一次填入看了几次终端、几次没读到，只用来记日志。
   private var looks = 0, blind = 0
+  private var lastLook: TerminalInput.Around?
+  /// 没认出来的输入行是什么结构，不含文字。
+  private var shape: String?
   public var onSend: (() -> Void)?
   /// 已确认回车真能发送的软件。用户可能把发送键改成了 ⌘↩，那时回车只是换行。
   private var returnKnownToSend: Set<String> = []
@@ -70,9 +73,15 @@ public final class SystemFieldBridge: FieldBridge {
   // MARK: 目标窗口
 
   public func frontmostTarget() -> Target? {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID, port.isTrusted() else { return frontmostTarget(caret: .nowhere) }
+    return frontmostTarget(caret: CaretLocator.caret(in: app.processIdentifier).map { .at($0) } ?? .nowhere)
+  }
+
+  public func frontmostTarget(caret: CaretAnswer) -> Target? {
     guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ownPID else { return nil }
     let pid = app.processIdentifier, window = WindowLocator.frontWindowFrame(of: pid)
-    let exact = (port.isTrusted() ? CaretLocator.caret(in: pid) : nil) ?? (TerminalInput.covers(app.bundleIdentifier) ? lastCaret?.caret(pid: pid, window: window) : nil)
+    var exact: CGRect?
+    if case .at(let rect) = caret { exact = rect } else if TerminalInput.covers(app.bundleIdentifier) { exact = lastCaret?.caret(pid: pid, window: window) }
     if let exact, let window { lastCaret = LastCaret(pid: pid, window: window, caret: exact) }
     return Target(pid: pid, bundleID: app.bundleIdentifier, name: app.localizedName ?? "",
                   windowFrame: window, caret: exact ?? caretMemory.caret(app: app.bundleIdentifier, window: window), isCaretExact: exact != nil)
@@ -188,10 +197,10 @@ public final class SystemFieldBridge: FieldBridge {
   /// 三种确定的办法：终端直接看光标前的字；刚发送过、没人动过的框一定是空的；其余的全选、复制出来核对。
   public func fill(_ text: String, into target: Target, replacingAll: Bool, erasing: Int, sending: Bool, reviewed: Bool) async -> FillResult {
     let start = ContinuousClock.now
-    looks = 0; blind = 0
+    looks = 0; blind = 0; lastLook = nil; shape = nil
     let result = await deliver(text, into: target, replacingAll: replacingAll, erasing: erasing, sending: sending, reviewed: reviewed)
     if sending || result != .filled {
-      port.note("\(result) \(target.bundleID ?? "?") 用时 \(start.duration(to: .now)) 译文 \(text.count) 字 \(text.count(where: \.isNewline) + 1) 行 看了 \(looks) 次 没读到 \(blind) 次")
+      port.note("\(result) \(target.bundleID ?? "?") 用时 \(start.duration(to: .now)) 译文 \(text.count) 字 \(text.count(where: \.isNewline) + 1) 行 看了 \(looks) 次 没读到 \(blind) 次\(shape.map { " 输入行 \($0)" } ?? "")")
     }
     return result
   }
@@ -323,6 +332,7 @@ public final class SystemFieldBridge: FieldBridge {
     looks += 1
     let around = await port.terminalText(target.pid, reach)
     if around == nil { blind += 1 }
+    lastLook = around
     return around
   }
 
@@ -335,9 +345,11 @@ public final class SystemFieldBridge: FieldBridge {
     var seen = await check(), since = ContinuousClock.now
     while seen != .onlyThis {
       guard isFront(target) else { return .filledNotSent(.leftApp) }
-      let now = ContinuousClock.now, isSure = seen == .otherText || seen == .notDialog
+      let now = ContinuousClock.now, isSure = [.otherText, .notDialog, .multipleChoice].contains(seen)
       if now >= deadline || isSure && since.duration(to: now) >= timing.terminalSettled {
-        return .filledNotSent(seen == .otherText ? .otherText : seen == .notDialog ? .notDialog : .cannotCheck)
+        shape = lastLook.map(TerminalInput.shape)
+        let why: NotSent = switch seen { case .otherText: .otherText; case .notDialog: .notDialog; case .multipleChoice: .multipleChoice; default: .cannotCheck }
+        return .filledNotSent(why)
       }
       await pause(timing.poll)
       let next = await check()

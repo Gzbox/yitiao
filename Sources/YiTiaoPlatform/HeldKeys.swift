@@ -9,7 +9,7 @@ nonisolated package enum HeldKeys {
   private static let replayed = Mutex<[Int64: ContinuousClock.Instant]>([:])
 
   /// 所有补打都从这里走。
-  static func replay(_ event: CGEvent) {
+  package static func replay(_ event: CGEvent) {
     if event.type == .keyDown { replayed.withLock { $0[event.getIntegerValueField(.keyboardEventKeycode)] = .now } }
     event.post(tap: .cgSessionEventTap)
   }

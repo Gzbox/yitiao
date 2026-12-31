@@ -53,6 +53,7 @@ final class BarView: NSView {
   private let restoreLabel = BarView.hint("↑ 找回上一条", spoken: "按上箭头找回上一条")
   private let actionLabel = BarView.hint("")
   private let copyButton = ClickButton(title: "点这里复制译文", target: nil, action: nil)
+  private let copyIcon = ClickButton(title: "", target: nil, action: nil)
   private let closeButton = ClickButton(title: "", target: nil, action: nil)
 
   init(session: BarSession, progressDelay: Duration? = .milliseconds(500)) {
@@ -66,7 +67,7 @@ final class BarView: NSView {
     lines.autoresizingMask = [.width, .height]
     for view in [
       translationScroll, inputScroll, noticeLabel, noticeButton, progressLabel, waitingLabel, languageMenu,
-      restoreLabel, actionLabel, copyButton, closeButton, lines,
+      restoreLabel, actionLabel, copyButton, copyIcon, closeButton, lines,
     ] { addSubview(view) }
     setAccessibilityRole(.group)
     setAccessibilityLabel("翻译浮条")
@@ -106,6 +107,9 @@ final class BarView: NSView {
     input.onEscape = { [session] in session.escapePressed() }
     input.onModeChange = { [weak self] in self?.render() }
     input.onInputMethodToggle = { [session] in session.inputMethodToggled() }
+    input.onCopyTranslation = { [weak self] in self?.copy(self?.translation.selectedText) }
+    input.onSelect = { [translation] in translation.clearSelection() }
+    translation.onCopy = { [weak self] in self?.copy($0) }
     input.onUp = { [weak self] in
       guard let self, session.upPressed() else { return false }
       render()
@@ -127,13 +131,19 @@ final class BarView: NSView {
       button.font = .systemFont(ofSize: 12)
     }
 
+    copyIcon.target = self
+    copyIcon.action = #selector(copyChosen)
+    copyIcon.toolTip = "复制译文（⌘C）"
+    for button in [copyIcon, closeButton] {
+      button.isBordered = false
+      button.imagePosition = .imageOnly
+      button.contentTintColor = .secondaryLabelColor
+    }
+
     closeButton.target = self
     closeButton.action = #selector(closeBar)
-    closeButton.isBordered = false
-    closeButton.imagePosition = .imageOnly
     closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)?
       .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
-    closeButton.contentTintColor = .secondaryLabelColor
     closeButton.setAccessibilityLabel("关闭浮条")
     closeButton.toolTip = "关闭。下次打开按 ↑ 能找回"
 
@@ -146,7 +156,7 @@ final class BarView: NSView {
     languageMenu.action = #selector(pickLanguage)
     languageMenu.setAccessibilityLabel("译成哪种语言")
     languageMenu.toolTip = "译成哪种语言"
-    for control in [noticeButton, copyButton, closeButton, languageMenu] as [NSControl] { control.refusesFirstResponder = true }
+    for control in [noticeButton, copyButton, copyIcon, closeButton, languageMenu] as [NSControl] { control.refusesFirstResponder = true }
   }
 
   private static func hint(_ text: String, spoken: String? = nil) -> NSTextField {
@@ -166,6 +176,7 @@ final class BarView: NSView {
       revealsCaret = true
     }
     input.placeholder = session.phase == .detached ? "" : "输入中文，或再按一次快捷键带入已打好的"
+    input.firstLetter = session.firstLetter
     renderTranslation()
     renderActions()
     arrange()
@@ -195,15 +206,34 @@ final class BarView: NSView {
     noticeButton.title = notice?.actionTitle ?? "打开"
 
     languageMenu.isHidden = waiting
+    copyIcon.image = session.justCopied ? Self.copiedImage : Self.copyImage
+    copyIcon.setAccessibilityLabel(session.justCopied ? "已复制译文" : "复制译文")
     waitingLabel.isHidden = !waiting
     waitingLabel.stringValue = session.returnSends ? "翻完就发送…" : "翻完就填入…"
     if let index = TargetLanguage.all.firstIndex(of: session.language) {
       languageMenu.selectItem(at: index)
     }
     progressLabel.isHidden = !(showsProgress && hasTranslation && !waiting)
+    // 键盘不在浮条上时，下面有写明“点这里复制译文”的按钮。
+    copyIcon.isHidden = waiting || !hasTranslation || !progressLabel.isHidden || session.primaryAction == .copyByClick
+  }
+
+  private static let copyImage = symbol("square.on.square"), copiedImage = symbol("checkmark")
+  /// 两个图标占一样大的地方，换过来时旁边的字不动。
+  private static func symbol(_ name: String) -> NSImage? {
+    guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+      .withSymbolConfiguration(.init(pointSize: 12, weight: .regular)) else { return nil }
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: false) { rect in
+      symbol.draw(in: NSRect(x: (rect.width - symbol.size.width) / 2, y: (rect.height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height))
+      return true
+    }
+    image.isTemplate = true
+    return image
   }
 
   private func show(_ text: String, color: NSColor) {
+    translation.holdsTranslation = !session.translation.isEmpty
     if translation.textColor != color { translation.textColor = color }
     guard translation.string != text else { return }
     if window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -238,11 +268,11 @@ final class BarView: NSView {
   private func renderActions() {
     let action = session.primaryAction
     // 自动出来的浮条，esc 是“这句不译”，不只是关掉。
-    let skip = session.openedAutomatically ? "esc 不译   " : ""
+    let skip = !session.openedAutomatically ? "" : session.isTaken ? "esc 关闭   " : "esc 不译   "
     let verb = session.returnSends ? "发送" : "填入"
     let (text, spoken) = switch action {
     case .close: ("esc 关闭", "按 esc 关闭")
-    case .fill: ("\(skip)↩ \(verb)", "按回车\(verb)" + (skip.isEmpty ? "" : "，按 esc 把原文放回输入框"))
+    case .fill: ("\(skip)↩ \(verb)", "按回车\(verb)" + (skip.isEmpty ? "" : session.isTaken ? "，按 esc 关闭" : "，按 esc 把原文放回输入框"))
     case .waiting: ("esc 取消", "按 esc 取消填入")
     case .retry: ("↩ 重试", "按回车重试")
     case .copyByReturn: ("↩ 复制译文", "按回车复制译文")
@@ -281,10 +311,11 @@ final class BarView: NSView {
     var centerY = translationTop + Self.translationLineHeight / 2
     if waitingLabel.isHidden {
       right = place(languageMenu, right: right, centerY: centerY) - 8
-      // “更新中”的位置一直留着，它出现时译文不用重新折行。
+      // “更新中”和复制图标轮流用同一个位置，一直留着，译文不用重新折行。
+      place(copyIcon, right: right, centerY: centerY)
       right = place(progressLabel, right: right, centerY: centerY)
       if noticeLabel.isHidden, !noticeButton.isHidden {
-        right = place(noticeButton, right: languageMenu.frame.minX - 8, centerY: centerY)
+        right = place(noticeButton, right: copyIcon.isHidden ? languageMenu.frame.minX - 8 : copyIcon.frame.minX - 8, centerY: centerY)
       }
     } else {
       let reserved = right - fitted(languageMenu).width - 8 - fitted(progressLabel).width
@@ -355,6 +386,9 @@ final class BarView: NSView {
 
   @objc private func noticeAction() { session.performNoticeAction() }
   @objc private func copyTranslation() { session.copyAndClose() }
+  @objc private func copyChosen() { copy(translation.selectedText) }
+  /// 选了一段就复制那一段，没选就是整句。
+  private func copy(_ part: String?) { if let part { session.copyPart(part) } else { session.copyTranslation() } }
   @objc private func closeBar() { session.close() }
   @objc private func pickLanguage() {
     guard TargetLanguage.all.indices.contains(languageMenu.indexOfSelectedItem) else { return }
@@ -367,7 +401,7 @@ final class BarView: NSView {
   }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  override func mouseDown(with event: NSEvent) { dragStart = NSEvent.mouseLocation }
+  override func mouseDown(with event: NSEvent) { translation.clearSelection(); dragStart = NSEvent.mouseLocation }
   override func mouseDragged(with event: NSEvent) { drag(ended: false) }
   override func mouseUp(with event: NSEvent) {
     drag(ended: true)

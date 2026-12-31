@@ -42,7 +42,7 @@ final class ScriptedInput: OriginalTextView {
   var script: ((ScriptedInput) -> Void)?
   var actions: [String] = []
   override func interpretKeyEvents(_ events: [NSEvent]) { script?(self) }
-  override func pasteAsPlainText(_ sender: Any?) { actions.append("paste") }
+  override func paste(_ sender: Any?) { actions.append("paste") }
   override func copy(_ sender: Any?) { actions.append("copy") }
   override func cut(_ sender: Any?) { actions.append("cut") }
 }
@@ -69,6 +69,18 @@ final class Log {
     input.onUp = { self.ups += 1; return true }
   }
 }
+/// 伪造的事件会让当前这层主循环停下。不套一层的话，停的是测试进程自己的，它会当作跑完了悄悄退出，后面的都不跑。
+func drag(_ view: NSView, _ down: NSEvent, then rest: [NSEvent]) {
+  var done = false
+  CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+    MainActor.assumeIsolated {
+      for event in rest { NSApplication.shared.postEvent(event, atStart: false) }
+      view.mouseDown(with: down); done = true
+    }
+  }
+  for _ in 0..<20 where !done { CFRunLoopRunInMode(.defaultMode, 0.1, true) }
+}
+
 /// 放进一个从不显示的窗口：不在窗口里时 NSTextView 会直接丢掉 keyDown。
 var windows: [NSWindow] = []
 func makeInput() -> (ScriptedInput, Log) {
@@ -243,6 +255,42 @@ extension OriginalTextView {
     #expect(!window.isVisible)
   }
 
+  @Test func 没选中时复制的是译文() async {
+    let (input, _) = makeInput(); var asked = 0; input.onCopyTranslation = { asked += 1 }
+    input.commit("你好"); #expect(input.window!.performKeyEquivalent(with: key("c", .command))); #expect(asked == 1); #expect(input.actions.isEmpty)
+    input.selectAll(nil); #expect(input.window!.performKeyEquivalent(with: key("c", .command))); #expect(asked == 1); #expect(input.actions == ["copy"])
+  }
+
+  @Test func 译文能用鼠标选_打字不受影响() async {
+    let bridge = FakeBridge(), session = BarSession(bridge: bridge, translator: FakeTranslator()), view = BarView(session: session)
+    let window = BarPanel(content: view); windows.append(window); #expect(window.makeFirstResponder(view.input))
+    session.hotkeyPressed(); view.render()
+    let text = view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? TranslationTextView }.first!
+    #expect(!text.isSelectable, "占位的提示不能选"); #expect(!text.hasText(at: NSPoint(x: 10, y: 10)))
+    view.input.commit("你好世界"); for _ in 0..<100 where !session.isFresh { try? await Task.sleep(for: .milliseconds(10)) }
+    view.render(); #expect(text.string == "EN:你好世界"); #expect(text.isSelectable)
+    #expect(text.hasText(at: NSPoint(x: 10, y: 10))); #expect(!text.hasText(at: NSPoint(x: text.bounds.maxX - 5, y: 10)), "没有字的地方用来拖动")
+    func hit(_ x: CGFloat) -> NSView? { view.hitTest(view.superview!.convert(NSPoint(x: x, y: 10), from: text)) }
+    #expect(hit(10) === text); #expect(hit(text.bounds.maxX - 5) !== text); #expect(hit(text.bounds.maxX - 5)?.needsPanelToBecomeKey == false)
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+      NSEvent.mouseEvent(with: type, location: text.convert(NSPoint(x: x, y: 10), to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+    drag(text, mouse(.leftMouseDown, 4), then: [mouse(.leftMouseDragged, 200), mouse(.leftMouseUp, 200)])
+    #expect(text.selectedText == "EN:你好世界"); #expect(window.firstResponder === view.input)
+    text.setSelectedRange(NSRange(location: 3, length: 2)); #expect(window.performKeyEquivalent(with: key("c", .command))); #expect(bridge.copied == ["你好"])
+    // 又去选原文，译文的选中就取消，⌘C 复制的是最后选的那段。
+    view.input.selectAll(nil); #expect(text.selectedText == nil); view.input.setSelectedRange(NSRange(location: 4, length: 0))
+    #expect(window.performKeyEquivalent(with: key("c", .command))); #expect(bridge.copied == ["你好", "EN:你好世界"]); #expect(!window.isVisible)
+    #expect(text.menu(for: mouse(.rightMouseDown, 4))?.items.first?.title == "复制译文")
+  }
+
+  @Test func 头一个字母先画出来_光标不压在上面() {
+    let (input, _) = makeInput(); input.placeholder = "提示"; let caret = input.insertionPointColor
+    input.firstLetter = "n"; #expect(input.insertionPointColor == .clear); #expect(input.string.isEmpty)
+    input.firstLetter = ""; #expect(input.insertionPointColor == caret)
+  }
+
   @Test func 只收纯文本() {
     let (input, log) = makeInput()
     let board = NSPasteboard.withUniqueName()
@@ -415,7 +463,7 @@ extension OriginalTextView {
     #expect(view.input.needsPanelToBecomeKey)
     func all(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(all) }
     let buttons = all(view).compactMap { $0 as? NSButton }
-    #expect(buttons.count == 4)
+    #expect(buttons.count == 5)
     for button in buttons { #expect(!button.needsPanelToBecomeKey && button.acceptsFirstMouse(for: nil)) }
     #expect(!view.needsPanelToBecomeKey)
   }

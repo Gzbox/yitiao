@@ -70,8 +70,19 @@ class PlainTextView: NSTextView {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// 只显示，不接管键盘；按住可以拖动浮条。
+/// 能用鼠标选、能复制，但不接管键盘：选译文时，正在打的字不受影响。没有字的地方按住可以拖动浮条。
 final class TranslationTextView: PlainTextView {
+  /// 参数是选中的那一段；没选时为 nil，表示整句。
+  var onCopy: ((String?) -> Void)?
+  /// 显示的是译文时才能选，占位的提示不能。
+  var holdsTranslation = false {
+    didSet {
+      guard holdsTranslation != oldValue else { return }
+      isSelectable = holdsTranslation
+      window?.invalidateCursorRects(for: self)
+    }
+  }
+
   override init(font: NSFont, lineHeight: CGFloat) {
     super.init(font: font, lineHeight: lineHeight)
     isEditable = false
@@ -81,10 +92,36 @@ final class TranslationTextView: PlainTextView {
   required init?(coder: NSCoder) { nil }
 
   override var acceptsFirstResponder: Bool { false }
-  override var needsPanelToBecomeKey: Bool { false }
-  override func mouseDown(with event: NSEvent) { nextResponder?.mouseDown(with: event) }
-  override func mouseDragged(with event: NSEvent) { nextResponder?.mouseDragged(with: event) }
-  override func mouseUp(with event: NSEvent) { nextResponder?.mouseUp(with: event) }
+  /// 键盘不在浮条上时，选了译文就把键盘拿过来，接着按 ⌘C 才有用。
+  override var needsPanelToBecomeKey: Bool { holdsTranslation }
+
+  var selectedText: String? {
+    let range = selectedRange()
+    return holdsTranslation && range.length > 0 ? (string as NSString).substring(with: range) : nil
+  }
+
+  func clearSelection() { if selectedRange().length > 0 { setSelectedRange(NSRange(location: 0, length: 0)) } }
+
+  /// 这一点上有没有字。
+  func hasText(at point: NSPoint) -> Bool {
+    guard holdsTranslation, let layoutManager, let textContainer else { return false }
+    let glyph = layoutManager.glyphIndex(for: point, in: textContainer)
+    guard glyph < layoutManager.numberOfGlyphs else { return false }
+    return layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).insetBy(dx: -4, dy: 0).contains(point)
+  }
+
+  /// 点在字上才归自己，别处留给浮条拖动，也不抢键盘。
+  override func hitTest(_ point: NSPoint) -> NSView? { hasText(at: convert(point, from: superview)) ? super.hitTest(point) : nil }
+
+  /// 系统的菜单会把“拷贝”发给有键盘的原文框，所以自己给一个。
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard holdsTranslation else { return nil }
+    let menu = NSMenu(), item = NSMenuItem(title: selectedText == nil ? "复制译文" : "复制选中的译文", action: #selector(copyChosen), keyEquivalent: "")
+    item.target = self
+    menu.addItem(item)
+    return menu
+  }
+  @objc private func copyChosen() { onCopy?(selectedText) }
 }
 
 /// 打中文的那一行。拼音没选定时，按键都归输入法。
@@ -95,6 +132,20 @@ class OriginalTextView: PlainTextView {
   var onEscape: (() -> Void)?
   /// 返回 true 表示已处理。
   var onUp: (() -> Bool)?
+  /// 没选中原文时按了 ⌘C：要的是译文。
+  var onCopyTranslation: (() -> Void)?
+  /// 选中了一段原文。
+  var onSelect: (() -> Void)?
+  /// 已经按下、还没进文本框的字母，照打拼音的样子画出来。
+  var firstLetter = "" {
+    didSet {
+      guard firstLetter != oldValue else { return }
+      // 光标这时还在行首，会压在字母上。
+      insertionPointColor = firstLetter.isEmpty ? caretColor : .clear
+      needsDisplay = true
+    }
+  }
+  private var caretColor = NSColor.textInsertionPointColor
   var placeholder = "" {
     didSet {
       guard placeholder != oldValue else { return }
@@ -143,6 +194,7 @@ class OriginalTextView: PlainTextView {
     inlinePredictionType = .no
     mathExpressionCompletionType = .no
     writingToolsBehavior = .none
+    caretColor = insertionPointColor
     // 默认是黄底。
     markedTextAttributes = [.underlineStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.labelColor]
     setAccessibilityLabel("原文")
@@ -315,9 +367,10 @@ class OriginalTextView: PlainTextView {
     guard window?.firstResponder === self, !hasMarkedText(), let key = event.charactersIgnoringModifiers?.lowercased()
     else { return super.performKeyEquivalent(with: event) }
     switch (flags, key) {
-    case (.command, "v"): pasteAsPlainText(nil)
+    // 不能用 pasteAsPlainText：在这个框里它什么都不放进来。这里本来就只收纯文本，普通粘贴就行。
+    case (.command, "v"): paste(nil)
     case (.command, "a"): selectAll(nil)
-    case (.command, "c"): copy(nil)
+    case (.command, "c"): if selectedRange().length > 0 { copy(nil) } else { onCopyTranslation?() }
     case (.command, "x"): cut(nil)
     case (.command, "z"): if ownUndoManager.canUndo { ownUndoManager.undo() }
     case ([.command, .shift], "z"): if ownUndoManager.canRedo { ownUndoManager.redo() }
@@ -326,14 +379,21 @@ class OriginalTextView: PlainTextView {
     return true
   }
 
+  override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+    super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    if selectedRange().length > 0, !hasMarkedText() { onSelect?() }
+  }
+
   // MARK: 占位文字
 
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    guard string.isEmpty, !placeholder.isEmpty, let font else { return }
+    guard string.isEmpty, let font else { return }
+    let text = firstLetter.isEmpty ? placeholder : firstLetter
+    var attributes = firstLetter.isEmpty ? [.foregroundColor: NSColor.secondaryLabelColor] : markedTextAttributes ?? [:]
+    attributes[.font] = font
     // 不带换行选项时，矩形原点就是基线。
-    (placeholder as NSString).draw(
-      with: NSRect(x: Self.sideInset, y: lines.baseline, width: 0, height: 0), options: [],
-      attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+    (text as NSString).draw(
+      with: NSRect(x: Self.sideInset, y: lines.baseline, width: 0, height: 0), options: [], attributes: attributes)
   }
 }

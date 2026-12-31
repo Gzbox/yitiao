@@ -619,6 +619,54 @@ struct Rig {
     #expect(r.session.original == "你好"); #expect(r.session.phase == .editing)
   }
 
+  @Test func 一打字就露面_头一个字母先画出来() async {
+    let r = autoRig(); r.session.openAutomatically(letter: "n")
+    #expect(r.bar.visible); #expect(r.session.isProbing); #expect(!r.session.isHidden); #expect(r.session.firstLetter == "n")
+    r.session.textChanged("", composing: true); #expect(!r.session.isProbing); #expect(r.session.firstLetter.isEmpty)
+    r.session.close(); r.session.openAutomatically(after: "3", letter: "d"); #expect(r.session.firstLetter.isEmpty, "前面有数字时，字母不在行首")
+  }
+
+  @Test func 上次在打英文_这次先藏着_只提醒一次() async {
+    let r = autoRig(), gate = r.session.autoOpen; var hints: [Target?] = []
+    r.session.onTypesEnglish = { gate.startedEnglish() }; r.session.onUnexpectedEnglish = { hints.append($0) }
+    r.session.openAutomatically(); r.session.textChanged("l", composing: false); #expect(hints == [Self.wechat])
+    // 去别的软件转了一圈回来，输入法多半还在英文。
+    gate.leftApp(); r.session.openAutomatically(letter: "l"); #expect(r.session.isHidden)
+    r.session.textChanged("l", composing: false); #expect(hints.count == 1)
+    gate.leftApp(); r.session.openAutomatically(); r.session.textChanged("", composing: true); #expect(!r.session.isHidden); r.session.close()
+    r.session.openAutomatically(); #expect(!r.session.isHidden, "确认过在打中文，就又一打字就露面")
+  }
+
+  @Test func 按上档键回中文后_一打字就露面() async {
+    let r = autoRig(), gate = r.session.autoOpen, id = Self.wechat.bundleID
+    r.session.onTypesEnglish = { gate.startedEnglish() }; r.session.openAutomatically(); r.session.textChanged("l", composing: false)
+    gate.toggledMode(in: id); #expect(gate.isArmed(id)); r.session.openAutomatically(); #expect(!r.session.isHidden)
+  }
+
+  @Test func 只复制译文_浮条留着() async {
+    let r = autoRig(sends: true); r.session.openAutomatically(); r.session.textChanged("你好", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.copyTranslation(); #expect(r.bridge.copied == ["en:你好"]); #expect(r.session.justCopied); #expect(r.session.phase == .editing); #expect(r.bar.visible)
+    // 已经拿走了，esc 只是关掉，不把原文放回输入框。
+    r.session.escapePressed(); #expect(r.session.phase == .closed); await r.pause(30); #expect(r.bridge.fills.isEmpty)
+    // 复制以后又改了字，esc 照旧是“这句不译”。
+    r.session.openAutomatically(); r.session.textChanged("再见", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.copyTranslation(); r.session.textChanged("再见啦", composing: false); #expect(!r.session.isTaken); #expect(!r.session.justCopied)
+    r.session.escapePressed(); await r.until("关闭") { r.session.phase == .closed }; #expect(r.bridge.fills.map(\.text) == ["再见啦"])
+  }
+
+  @Test func 译文还没好就复制_好了再复制_浮条留着() async {
+    let r = Rig(); r.translator.delay = .milliseconds(60); r.session.hotkeyPressed(); r.session.textChanged("你好", composing: false)
+    r.session.copyTranslation(); #expect(r.bridge.copied.isEmpty); await r.until("复制") { !r.bridge.copied.isEmpty }
+    #expect(r.bridge.copied == ["en:你好"]); #expect(r.session.phase == .editing); await r.pause(40); #expect(r.bar.visible)
+  }
+
+  @Test func 译文复制走了_去别处粘贴_回来不再带出这句() async {
+    let r = autoRig(); r.session.openAutomatically(); r.session.textChanged("你好", composing: false); await r.until("译文") { r.session.isFresh }
+    r.session.copyTranslation(); r.bar.userClicksElsewhere(); #expect(r.session.phase == .closed)
+    r.session.openAutomatically(); #expect(r.session.original.isEmpty); r.session.close()
+    r.session.hotkeyPressed(); #expect(r.session.upPressed()); #expect(r.session.original == "你好", "按 ↑ 仍能找回")
+  }
+
   @Test func 判断不出来时_不会一直藏着() async {
     let r = autoRig(); r.session.openAutomatically(); await r.until("露面") { !r.session.isProbing }; #expect(r.session.phase == .editing)
   }

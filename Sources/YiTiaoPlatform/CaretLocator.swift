@@ -1,22 +1,42 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import Synchronization
 import YiTiaoCore
 
 /// 光标在屏幕上的位置。只查坐标，不读文字。坐标原点在主屏左下角。
-package enum CaretLocator {
+nonisolated package enum CaretLocator {
+  /// 光标在什么样的控件里、在屏幕上哪里。问不到的留空。
+  package struct Look: Sendable {
+    package var role: String?, subrole: String?, caret: CGRect?
+    package init(role: String? = nil, subrole: String? = nil, caret: CGRect? = nil) { self.role = role; self.subrole = subrole; self.caret = caret }
+  }
+
   /// 系统能告诉我们的准确位置。微信这类软件不提供，返回 nil。
-  static func caret(in pid: pid_t) -> CGRect? {
+  static func caret(in pid: pid_t) -> CGRect? { look(in: pid).caret }
+
+  /// 最多等 limit，没答完就返回 nil。对方正忙时一句一句问下来能拖上一秒，不能让用户等着看浮条。
+  package static func look(in pid: pid_t, within limit: Duration, asking: @escaping @Sendable (pid_t) -> Look = { look(in: $0) }) async -> Look? {
+    let answer = Mutex<CheckedContinuation<Look?, Never>?>(nil)
+    let once: @Sendable (Look?) -> Void = { look in answer.withLock { waiting in defer { waiting = nil }; return waiting }?.resume(returning: look) }
+    let (seconds, atto) = limit.components
+    return await withCheckedContinuation { waiting in
+      answer.withLock { $0 = waiting }
+      let queue = DispatchQueue.global(qos: .userInteractive)
+      queue.async { once(asking(pid)) }
+      queue.asyncAfter(deadline: .now() + Double(seconds) + Double(atto) / 1e18) { once(nil) }
+    }
+  }
+
+  private static func look(in pid: pid_t) -> Look {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.1)
-    guard let focused = value(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+    guard let focused = value(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return Look() }
     let element = focused as! AXUIElement
     AXUIElementSetMessagingTimeout(element, 0.1)
     let height = CGDisplayBounds(CGMainDisplayID()).height
-    for rect in candidates(element) {
-      if let good = usable(rect, mainDisplayHeight: height) { return good }
-    }
-    return nil
+    return Look(role: value(element, kAXRoleAttribute) as? String, subrole: value(element, kAXSubroleAttribute) as? String,
+                caret: candidates(element).lazy.compactMap { usable($0, mainDisplayHeight: height) }.first)
   }
 
   private static func candidates(_ element: AXUIElement) -> [CGRect] {

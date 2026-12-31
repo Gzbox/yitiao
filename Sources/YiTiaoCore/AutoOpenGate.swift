@@ -11,6 +11,8 @@ public final class AutoOpenGate {
   public private(set) var typesEnglish = false
   /// 刚才当成打英文、把字还了回去，结果输入法在打中文。再碰到拿不准的，宁可把浮条显示出来。
   private(set) var misjudged = false
+  /// 上一次打开时输入法停在英文。再打开就先藏着，看清了再露面，免得打英文时一闪一闪。
+  private(set) var expectsEnglish = false
   /// 用户在这些软件里按 ⇧ 切到了英文：字母直接留在原处。在浮条里按的，输入法多半也跟着切，一样要记。
   private var switchedToEnglish: Set<String> = []
   /// 按 ⇧ 切换过几次。用来认出切换之前安排的检查。
@@ -31,7 +33,7 @@ public final class AutoOpenGate {
   public func searchEnded() { isSearching = false }
   public func clicked(inSearch: Bool) { isSearching = inSearch }
   public func leftApp() { isSearching = false; inputModeChanged() }
-  public func startedEnglish() { typesEnglish = true }
+  public func startedEnglish() { typesEnglish = true; expectsEnglish = true }
   public func inputModeChanged() { typesEnglish = false; misjudged = false }
   /// 系统说输入法变了。键盘每次交给浮条、再交回去，系统都会这么说，其实没变；真换了才重新判断。
   /// 不核对的话，刚看出输入法停在英文就又忘了：每个英文词都要被收走再还回去，按 ⇧ 回到中文时还会记反。
@@ -45,6 +47,8 @@ public final class AutoOpenGate {
     toggles += 1
     let wasGuess = typesEnglish
     inputModeChanged()
+    // 看出是英文之后按的 ⇧，是切回中文。
+    expectsEnglish = false
     guard !wasGuess, let app else { return }
     if switchedToEnglish.remove(app) == nil { switchedToEnglish.insert(app) }
   }
@@ -55,7 +59,7 @@ public final class AutoOpenGate {
   public func sawCandidates(in app: String?, typedAt: Int) {
     guard typedAt == toggles else { return }
     quit(app)
-    if typesEnglish { typesEnglish = false; misjudged = true }
+    if typesEnglish { typesEnglish = false; misjudged = true; expectsEnglish = false }
   }
-  func provedChinese() { misjudged = false }
+  func provedChinese() { misjudged = false; expectsEnglish = false }
 }

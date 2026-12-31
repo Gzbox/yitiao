@@ -118,7 +118,8 @@ nonisolated package struct PinyinGuess: Sendable {
 /// 只在指定软件位于最前时才开着；按键只在内存里过一下，不记录。跑在自己的线程上，主线程忙时也不拖慢打字。
 nonisolated package final class TypingTap: @unchecked Sendable {
   package enum Event: Equatable, Sendable {
-    case started(digits: String, followsFill: Bool), returned, search, escaped, modeToggled, capsToggled
+    /// letter 是按下的那个字母。at 是按下的时刻，只用来量浮条多久才出来。
+    case started(letter: String, digits: String, followsFill: Bool, at: ContinuousClock.Instant), returned, search, escaped, modeToggled, capsToggled
     /// 没接管的字母，可能正在原来的软件里打拼音。
     case letterPassed
     /// 没接管的其他按键。
@@ -244,6 +245,8 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     state.withLock { $0.filter.isArmed = false; $0.stopped = true }
     release()
     HeldKeys.lift(state.withLock { $0.filter.takeTyped() })
+    // 监听停了，平时定时清理的也跟着停。刚补打过的键要等一会儿才看得出有没有卡住，所以晚点再清两次。
+    for wait in [0.25, 0.8] { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { HeldKeys.sweep() } }
   }
 
   /// 补打的副本带着标记，再经过这里时要放行。
@@ -304,7 +307,7 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     case .search: tell(.search); return false
     case .escaped: tell(.escaped); return false
     case .start:
-      tell(.started(digits: digits, followsFill: followsFill))
+      tell(.started(letter: character.map(String.init) ?? "", digits: digits, followsFill: followsFill, at: .now))
       watch(hold)
       return true
     }

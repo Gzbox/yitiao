@@ -48,7 +48,7 @@ public final class BarPanelController: BarPresenter {
   public func show(near target: Target?, takingKeyboard: Bool) {
     comeBack()
     prepare(near: target)
-    setAlpha(session.isProbing ? 0 : 1)
+    setAlpha(session.isHidden ? 0 : 1)
     // 本程序没有激活，普通的 orderFront 不保证能盖住别人的窗口。
     panel.orderFrontRegardless()
     guard takingKeyboard else { return }
@@ -144,7 +144,7 @@ public final class BarPanelController: BarPresenter {
     withObservationTracking {
       // 让出键盘后画面不跟着变，否则会冒出关闭按钮。
       if isAside { _ = session.phase } else { view.render() }
-      if panel.isVisible, !isAside { setAlpha(session.isProbing ? 0 : 1) }
+      if panel.isVisible, !isAside { setAlpha(session.isHidden ? 0 : 1) }
     } onChange: { [weak self] in
       Task { @MainActor in self?.observe() }
     }

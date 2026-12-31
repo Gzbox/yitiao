@@ -21,6 +21,8 @@ public final class BarSession {
     /// 用回车复制时浮条还占着键盘，早点让出来，用户才能按 ⌘V。不能立刻让：连按的第二下回车会落进聊天框。
     public var copiedNoticeWithKeyboard: Duration = .milliseconds(700)
     public var undeliveredNotice: Duration = .seconds(8)
+    /// 复制图标打上勾，隔这么久变回来。
+    public var copiedMark: Duration = .milliseconds(1500)
     /// 按下发送后，等这么久聊天框才清空。
     public var sendSettle: Duration = .milliseconds(40)
     /// 按回车时译文还差一点，等这么短用户感觉不到，算看过。
@@ -57,12 +59,22 @@ public final class BarSession {
   public private(set) var language: TargetLanguage
   /// 用户一打字就自动出来的，不是按快捷键叫出来的。
   public private(set) var openedAutomatically = false
-  /// 自动打开后，先看这一下是不是在打拼音，看清之前不露面。
+  /// 自动打开后，先看这一下是不是在打拼音。看清之前字还可能要还回去。
   public private(set) var isProbing = false
+  /// 还没看清，而且上次就是在打英文：先不露面。平时一打字就露面，等看清了再出来会让人觉得慢。
+  public private(set) var isHidden = false
+  /// 叫出浮条的那个字母。它要等输入法接上来才进得了文本框，先画出来，不让人看着空框。
+  public private(set) var firstLetter = ""
+  /// 刚复制过译文，复制图标打着勾。
+  public private(set) var justCopied = false
+  /// 这句译文用户已经拿走了，esc 只是关掉，不用再把原文放回去。
+  public private(set) var isTaken = false
   /// 刚才的字母没经过输入法，隔这么久重打一遍。打之前要调 retryProbe()。
   @ObservationIgnored public var onProbeRetry: ((Duration) -> Void)?
   /// 用户在打英文：字没进浮条，要原样还给原来的软件。
   @ObservationIgnored public var onTypesEnglish: (() -> Void)?
+  /// 用户多半以为自己在打中文，输入法却停在英文。不说一声，看着就像浮条没出来。
+  @ObservationIgnored public var onUnexpectedEnglish: ((Target?) -> Void)?
   /// 译文刚填进输入框、还没发出去。
   @ObservationIgnored public var onFilled: (() -> Void)?
   /// 填好了但没替用户发送。第二个参数是填进了哪里。
@@ -90,6 +102,8 @@ public final class BarSession {
   @ObservationIgnored private var retries = 0
   @ObservationIgnored private var isRetrying = false
   @ObservationIgnored private var hasComposed = false
+  @ObservationIgnored private var staysAfterCopy = false
+  @ObservationIgnored private var copiedTask: Task<Void, Never>?
   @ObservationIgnored private var debounceTask: Task<Void, Never>?
   @ObservationIgnored private var translateTask: Task<Void, Never>?
   @ObservationIgnored private var waitTask: Task<Void, Never>?
@@ -155,29 +169,35 @@ public final class BarSession {
   /// 用户在指定的软件里开始打字。
   /// digits 是紧挨在前面、已经落进输入框的数字，比如“3点”的 3：一起翻译，填入时把框里的删掉。
   /// followsFill 表示紧接着上一句译文，两句之间要空一格。
-  public func openAutomatically(after digits: String = "", followsFill: Bool = false) {
+  /// letter 是刚按下的那个字母，caret 是打开之前问到的光标位置。
+  public func openAutomatically(after digits: String = "", followsFill: Bool = false, letter: String = "", caret: CaretAnswer? = nil) {
     guard phase == .closed else { return }
-    open(automatically: true, after: digits)
+    open(automatically: true, after: digits, letter: letter, caret: caret)
     self.followsFill = followsFill
     probeTask = Task { [timing] in
       try? await Task.sleep(for: timing.probeLimit)
-      if !Task.isCancelled { isProbing = false; isRetrying = false }
+      if !Task.isCancelled { stopProbing(); isRetrying = false }
     }
   }
 
-  private func open(automatically: Bool = false, after digits: String = "") {
+  private func stopProbing() {
+    isProbing = false; isHidden = false; firstLetter = ""
+  }
+
+  private func open(automatically: Bool = false, after digits: String = "", letter: String = "", caret: CaretAnswer? = nil) {
     let draft = draft
     reset()
     // 看清是不是在打拼音之前先留着，打的是英文就还回去。
     self.draft = automatically ? draft : nil
     openedAutomatically = automatically
     isProbing = automatically
-    target = bridge.frontmostTarget()
+    isHidden = automatically && autoOpen.expectsEnglish
+    target = caret.map { bridge.frontmostTarget(caret: $0) } ?? bridge.frontmostTarget()
     language = rules.language(for: target?.bundleID)
     phase = .editing
     let kept = draft.flatMap { $0.app == target?.bundleID && $0.savedAt.duration(to: .now) < timing.draftLife ? $0.text : nil } ?? ""
     erasing = digits.count
-    if !(kept + digits).isEmpty { setOriginal(kept + digits) }
+    if !(kept + digits).isEmpty { setOriginal(kept + digits) } else if automatically { firstLetter = letter }
     presenter?.show(near: target)
   }
 
@@ -248,7 +268,7 @@ public final class BarSession {
         hasComposed = true
         autoOpen.provedChinese()
       }
-      isProbing = false
+      stopProbing()
       draft = nil
     }
     closeIfBlank(text, composing: composing)
@@ -279,11 +299,12 @@ public final class BarSession {
   }
 
   private func handBack() {
-    let draft = draft
+    let draft = draft, target = target, isExpected = autoOpen.expectsEnglish
     finish()
     presenter?.hide()
     self.draft = draft
     onTypesEnglish?()
+    if !isExpected { onUnexpectedEnglish?(target) }
   }
 
   /// 和输入法一样：字删光了就收起，不占着键盘。按快捷键打开的留着，用户就是要用它。
@@ -314,6 +335,7 @@ public final class BarSession {
   private func textDidChange(immediately: Bool) {
     notice = nil
     translationFailed = false
+    justCopied = false; isTaken = false
     debounceTask?.cancel()
     guard !isBlank else { translation = ""; translationSource = ""; return }
     guard translationSource != original else { return }
@@ -349,7 +371,7 @@ public final class BarSession {
       guard turn == run else { return }
       translateTask = nil
       if phase == .waitingToFill, isFresh { await fill() }
-      else if copyWhenReady, isFresh { copyAndClose() }
+      else if copyWhenReady, isFresh { if staysAfterCopy { copyTranslation() } else { copyAndClose() } }
     }
   }
 
@@ -500,7 +522,8 @@ public final class BarSession {
   public func escapePressed() {
     if phase == .waitingToFill { cancelWaiting(); return }
     // 自动出来的浮条按 esc，意思是“这句不译”。已经打的字原样还给输入框，不能让用户重打。
-    if openedAutomatically, phase == .editing, target != nil, !isBlank, !replacingAll {
+    // 译文已经复制走了，就只是关掉。
+    if openedAutomatically, phase == .editing, target != nil, !isBlank, !replacingAll, !isTaken {
       Task { await deliver(original, untranslated: true) }
       return
     }
@@ -530,10 +553,36 @@ public final class BarSession {
     return true
   }
 
+  /// ⌘C 或点复制图标：只复制，浮条留着接着用。
+  public func copyTranslation() {
+    guard phase == .detached || phase == .editing, !isBlank else { return }
+    guard isFresh else {
+      copyWhenReady = true; staysAfterCopy = true
+      if translationFailed { retry() } else { startTranslating() }
+      return
+    }
+    copyWhenReady = false
+    last = Entry(original: original, translation: translation)
+    isTaken = true
+    copyPart(translation)
+  }
+
+  /// 用户用鼠标选中的那一段译文。
+  public func copyPart(_ text: String) {
+    guard !text.isEmpty else { return }
+    bridge.copy(text)
+    justCopied = true
+    copiedTask?.cancel()
+    copiedTask = Task { [timing] in
+      try? await Task.sleep(for: timing.copiedMark)
+      if !Task.isCancelled { justCopied = false }
+    }
+  }
+
   public func copyAndClose() {
     guard phase == .detached || phase == .editing, !isBlank else { return }
     guard isFresh else {
-      copyWhenReady = true
+      copyWhenReady = true; staysAfterCopy = false
       if translationFailed { retry() } else { startTranslating() }
       return
     }
@@ -590,8 +639,8 @@ public final class BarSession {
     if notice?.action != nil, !isBlank { phase = .detached; return }
     let text = original, app = target?.bundleID
     if !isBlank { last = Entry(original: text, translation: isFresh ? translation : "") }
-    // 带入的内容不能接着写：替换对象可能已经变了。
-    let keeps = !isBlank && !replacingAll
+    // 带入的内容不能接着写：替换对象可能已经变了。译文已经复制走的，这句就算写完了。
+    let keeps = !isBlank && !replacingAll && !isTaken
     finish()
     presenter?.hide()
     if keeps { draft = (text, app, .now) }
@@ -606,12 +655,13 @@ public final class BarSession {
     run += 1
     copyWhenReady = false
     debounceTask?.cancel(); translateTask?.cancel(); waitTask?.cancel(); closeTask?.cancel()
-    blankTask?.cancel(); probeTask?.cancel()
+    blankTask?.cancel(); probeTask?.cancel(); copiedTask?.cancel()
     debounceTask = nil; translateTask = nil; waitTask = nil; closeTask = nil
     original = ""; originalRevision += 1; isComposing = false; hasKeyboard = false
     translation = ""; translationSource = ""; translationFailed = false
     notice = nil; target = nil; replacingAll = false; copyOnly = false; openedAutomatically = false
-    isProbing = false; isRetrying = false; retries = 0; erasing = 0; followsFill = false; draft = nil
+    stopProbing(); isRetrying = false; retries = 0; erasing = 0; followsFill = false; draft = nil
+    justCopied = false; isTaken = false; staysAfterCopy = false
   }
 
   private static let nothingFound = Notice("没取到文字。先点一下输入框再试")

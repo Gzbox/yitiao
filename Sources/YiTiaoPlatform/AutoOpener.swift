@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Observation
+import os
 import YiTiaoCore
 
 /// 在用户指定的软件里，一开始打字就叫出浮条。
@@ -16,6 +17,12 @@ public final class AutoOpener: NSObject {
   private var lastPhase = BarSession.Phase.closed
   private var learnedAt = ContinuousClock.now - .seconds(60)
   private let ownPID = ProcessInfo.processInfo.processIdentifier
+  /// 问光标在哪最多等这么久。平时十几毫秒就答上了。
+  private static let lookLimit: Duration = .milliseconds(90)
+  /// 只记用时和结果，不记打了什么。
+  private static let log = Logger(subsystem: "local.yitiao.app", category: "open")
+  /// 这一次打开从什么时候按下字母算起。看清是不是拼音后清掉。
+  private var pressedAt: ContinuousClock.Instant?
 
   /// 软件标识怎么取。测试窗口没有标识，由测试给一个。
   private let identify: (NSRunningApplication) -> String?
@@ -90,7 +97,7 @@ public final class AutoOpener: NSObject {
       }
     }
     session.watchField(tap != nil && clicks != nil)
-    if !isClosed, !isProbing { tap?.settle() }
+    if !isClosed, !isProbing { tap?.settle(); note("看清是拼音") }
     // 没打完就关了浮条，那几个字母不会留在原来的软件里。
     if isClosed, lastPhase == .editing || lastPhase == .detached { tap?.moved() }
     lastPhase = session.phase
@@ -102,7 +109,9 @@ public final class AutoOpener: NSObject {
     if !session.hasKeyboard, [.letterPassed, .keyPassed, .search, .escaped].contains(event) { session.fieldTouched() }
     switch event {
     case .keyPassed: break
-    case .started(let digits, let followsFill): Task { await open(after: digits, followsFill: followsFill) }
+    case .started(let letter, let digits, let followsFill, let at):
+      pressedAt = at
+      Task { await open(with: letter, after: digits, followsFill: followsFill) }
     // 键盘在浮条上时，切换的是浮条自己那份中英文状态。
     case .modeToggled:
       if !session.hasKeyboard { gate.toggledMode(in: frontApp.flatMap(identify)) }
@@ -129,6 +138,7 @@ public final class AutoOpener: NSObject {
   /// 打的是英文：浮条没露过面，等键盘回到原来的软件，把字母原样放回去。
   private func handBack() {
     guard let tap else { return }
+    note("输入法在英文，字还回去")
     tap.reclaim(goingBack: true)
     session.fieldTouched()
     gate.startedEnglish()
@@ -160,19 +170,35 @@ public final class AutoOpener: NSObject {
     }
   }
 
-  private func open(after digits: String, followsFill: Bool) async {
+  private func note(_ what: String) {
+    guard let pressedAt else { return }
+    self.pressedAt = nil
+    let app = frontApp.flatMap(identify) ?? "?"
+    Self.log.notice("\(what, privacy: .public) \(app, privacy: .public) 按键后 \(pressedAt.duration(to: .now), privacy: .public)")
+  }
+
+  private func open(with letter: String, after digits: String, followsFill: Bool) async {
     guard let tap else { return }
     // 无论开没开成，存着的字都要放出去：开成了进浮条，没开成回到原来的地方。
     // 键盘到了浮条约 0.23 秒后，输入法才收到“旧输入框停用”，会把候选窗关掉，要再来一个字母才重新出来。
     // 要是那时词已经打完，按空格上屏的就是原样字母。所以最后一个字母等它过去再放。
     var isOpen = false
-    defer { if isOpen { tap.release(keepingLastFor: .milliseconds(270)) } else { session.fieldTouched(); tap.release() }; refresh() }
-    guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)),
-          Self.mayBeTyping(in: app.processIdentifier) else { return }
-    session.openAutomatically(after: digits, followsFill: followsFill)
+    defer { if isOpen { tap.release(keepingLastFor: .milliseconds(270)) } else { pressedAt = nil; session.fieldTouched(); tap.release() }; refresh() }
+    guard session.phase == .closed, let app = NSWorkspace.shared.frontmostApplication, gate.isArmed(identify(app)) else { return }
+    let look = await CaretLocator.look(in: app.processIdentifier, within: Self.lookLimit)
+    // 问的这一会儿，用户可能去了别处。
+    guard session.phase == .closed, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+          look.map({ Self.allows(role: $0.role, subrole: $0.subrole) }) ?? true else { return }
+    let caret: CaretAnswer = look.map { $0.caret.map { .at($0) } ?? .nowhere } ?? .noAnswer
+    session.openAutomatically(after: digits, followsFill: followsFill, letter: letter, caret: caret)
+    let shown = pressedAt?.duration(to: .now)
     let deadline = ContinuousClock.now + .milliseconds(300)
     while NSApp.keyWindow == nil, ContinuousClock.now < deadline { await pause(.milliseconds(5)) }
-    guard NSApp.keyWindow != nil else { session.close(); return }
+    let hasKeyboard = NSApp.keyWindow != nil
+    if let shown {
+      Self.log.notice("打开 \(self.identify(app) ?? "?", privacy: .public) 按键后 \(shown, privacy: .public)\(self.session.isHidden ? "（先藏着）" : "", privacy: .public) 光标\(look == nil ? "没答上" : look?.caret == nil ? "问不到" : "问到了", privacy: .public) \(hasKeyboard ? "" : "没拿到键盘", privacy: .public)")
+    }
+    guard hasKeyboard else { session.close(); return }
     // 键盘交接是异步的，没有公开接口能查何时完成。太早补打，头一个字母会落进聊天框。
     await pause(.milliseconds(40))
     isOpen = true
@@ -197,21 +223,6 @@ public final class AutoOpener: NSObject {
   }
 
   /// 能确定光标不在普通输入框里时才不打开。微信什么都不说，当作可以。
-  private static func mayBeTyping(in pid: pid_t) -> Bool {
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.1)
-    var focused: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-          let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return true }
-    let element = focused as! AXUIElement
-    AXUIElementSetMessagingTimeout(element, 0.1)
-    func string(_ name: String) -> String? {
-      var value: CFTypeRef?
-      return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value as? String : nil
-    }
-    return allows(role: string(kAXRoleAttribute), subrole: string(kAXSubroleAttribute))
-  }
-
   package static func allows(role: String?, subrole: String?) -> Bool {
     if subrole == kAXSearchFieldSubrole as String || subrole == kAXSecureTextFieldSubrole as String { return false }
     let notText = [

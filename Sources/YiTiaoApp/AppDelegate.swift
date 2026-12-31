@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Preferences.appRules = rules.apps
     session.autoOpen.isOn = Preferences.autoOpen
     session.onNotSent = { [weak self] why, target in self?.toast.show(why.message, near: target, for: .seconds(3)) }
+    session.onUnexpectedEnglish = { [weak self] in self?.toast.show("输入法在英文，按一下 ⇧ 回中文", near: $0, for: .seconds(2)) }
     translator.onOfferDownload = { [weak self] in self?.showDownload(for: $0) }
     statusMenu = StatusMenu(
       session: session, openBar: { [weak self] in self?.openBar() },

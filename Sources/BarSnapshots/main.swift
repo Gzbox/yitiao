@@ -91,4 +91,6 @@ s = auto(sends: true); s.textChanged(full, composing: false); await settle(); sa
 s = fresh(); bridge.bringInResult = .unrecognized; await s.bringIn(); save("17-终端里没认出来", s)
 let mixed = "周五前把 PRD 发给 Kevin"
 translator.answers[mixed] = "Send the PRD to Kevin by Friday"
+s = auto(); s.close(); s.openAutomatically(letter: "n"); save("19-刚按下第一个字母", s)
+s = auto(sends: true); s.textChanged(full, composing: false); await settle(); s.copyTranslation(); save("20-刚复制过译文", s)
 s = auto(); s.textChanged(mixed, composing: false); await settle(); save("18-夹英文", s, english: true)

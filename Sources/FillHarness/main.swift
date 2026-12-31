@@ -25,7 +25,7 @@ var mode = "real"
 var argument = ""
 var terminalCommand: String?
 var terminalTexts: [String] = []
-var terminalTyped: String?, bringsIn = false, isShell = false
+var terminalTyped: String?, bringsIn = false, isShell = false, isAnswer = false
 /// “1/3” 表示只跑三份里的第一份，几份可以同时跑。
 var part: [Int] = []
 while let flag = rest.popFirst() {
@@ -47,11 +47,14 @@ while let flag = rest.popFirst() {
   case "--typed": terminalTyped = rest.popFirst()
   case "--bring-in": bringsIn = true
   case "--shell": isShell = true
+  // 配合 --command：先说一句“问我”，等对方提问，再移到“自己写答案”那一行。对方要接在本机的假服务上，不花钱。
+  case "--answer": isAnswer = true
   case "--unattended": isUnattended = true
   case "--short": autoPart = .short
   case "--send": autoPart = .send
   case "--mixed": autoPart = .mixed
   case "--unaware": autoPart = .unaware
+  case "--copying": autoPart = .copying
   case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"
@@ -75,7 +78,7 @@ case "auto":
 case "terminal":
   let app = NSApplication.shared
   app.setActivationPolicy(.accessory)
-  Task { exit(await TerminalTest(count: count, command: terminalCommand, texts: terminalTexts, typed: terminalTyped, bringsIn: bringsIn, isShell: isShell).run()) }
+  Task { exit(await TerminalTest(count: count, command: terminalCommand, texts: terminalTexts, typed: terminalTyped, bringsIn: bringsIn, isShell: isShell, isAnswer: isAnswer).run()) }
   app.run()
 case "read":
   DryRun.printPasteboard(named: argument)
