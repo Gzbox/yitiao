@@ -79,6 +79,8 @@ func drag(_ view: NSView, _ down: NSEvent, then rest: [NSEvent]) {
     }
   }
   for _ in 0..<20 where !done { CFRunLoopRunInMode(.defaultMode, 0.1, true) }
+  // 停下的信号有时晚一点才到，多转几圈把它接在这一层。
+  for _ in 0..<5 { CFRunLoopRunInMode(.defaultMode, 0.02, false) }
 }
 
 /// 放进一个从不显示的窗口：不在窗口里时 NSTextView 会直接丢掉 keyDown。
@@ -409,7 +411,8 @@ extension OriginalTextView {
     let short = rig.controller.view.above
     rig.controller.view.input.commit("abcdefg ")
     rig.session.textChanged("好" + String(repeating: "word ", count: 40), composing: false)
-    await settle()
+    // 电脑忙时 60 毫秒不够译完。
+    for _ in 0..<40 where !(rig.session.isFresh && rig.controller.view.above > short) { await settle() }
     #expect(rig.session.isFresh && rig.controller.view.above > short)
     #expect(rig.dividerY == before && rig.controller.panel.frame.minY == bottom)
     #expect(!rig.controller.panel.isVisible)

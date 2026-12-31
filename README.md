@@ -55,6 +55,8 @@ https://github.com/user-attachments/assets/1e3c6b19-077e-4e95-a582-4ae409c5c767
 
 自动打开需要留意按键，只在你选的软件位于最前时才开着，按键不记录、不保存。微信不对外说明光标在哪：浮条的位置先按它的布局估，之后记住输入法候选窗出现过的位置，也可以把浮条拖到顺手的地方；点了左上角搜索框之后不会自动打开，是按点击位置判断的，可能有误差。
 
+打中文时浮条没出来，译条会自己检查按键有没有收到，没收到就重新开始留意，一般再打一两个词就恢复，不用重开。只有一种情况它修不了：有软件开着“安全键盘输入”（比如某个窗口正停在输密码的地方），macOS 这时不让其他程序看到按键。译条会在光标旁和菜单里说明，按 `⌃⇧E` 照样能打开。
+
 ## 安装
 
 需要 Apple 芯片的 Mac，macOS 26.4 或更新。
@@ -107,13 +109,13 @@ swift run FillHarness --dry-run         # 用假的目标软件演练，不碰�
 swift run FillHarness --count 20        # 在自己的测试窗口里发真按键，期间别动电脑
 swift run FillHarness --auto-open       # 同上，测“一打字就打开”，经过当前输入法
 swift run FillHarness --terminal        # 在新开的 iTerm2 窗口里测直接发送；--typed <字> 先打好这些，再加 --bring-in 测整段换掉，--shell 测命令行里不发，--answer 测回答 Claude 的提问（--command 要接在本机的假服务上，不花钱）
-swift run FillHarness --auto-open --send  # 只测直接发送，以及发完马上接着打；--short 只测短词，--mixed 只测夹英文，--unaware 只测输入法停在英文时，--copying 只测复制粘贴
+swift run FillHarness --auto-open --send  # 只测直接发送，以及发完马上接着打；--short 只测短词，--mixed 只测夹英文，--unaware 只测输入法停在英文时，--copying 只测复制粘贴，--unheard 只测收不到按键时能不能自己恢复
 ./scripts/make-release.sh <说明.md>      # 打安装包和签过名的更新清单
 swift run BarSnapshots <输出目录>        # 把浮条各种状态画成图片
 ./scripts/make-demo.sh                  # 重新生成演示视频，需要 ffmpeg
 ```
 
-译条会在本机的系统日志里记下浮条打开用了多久、直接发送成没成。没发出去时还记原因，以及输入行是哪几类字符（字母、汉字、边框……），不含你写的内容。查最近两天的：
+译条会在本机的系统日志里记下浮条打开用了多久、在打中文却没打开是为什么、直接发送成没成。没发出去时还记原因，以及输入行是哪几类字符（字母、汉字、边框……），不含你写的内容。查最近两天的：
 
 ```sh
 /usr/bin/log show --last 2d --predicate 'subsystem == "local.yitiao.app"'

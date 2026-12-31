@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     updates.onChange = { [weak self] in self?.statusMenu?.newVersion = self?.updates.available }
     KeyboardShortcuts.onKeyDown(for: .openBar) { [weak self] in self?.openBar() }
     KeyboardShortcuts.onKeyDown(for: .toggleAutoOpen) { [weak self] in self?.toggleAutoOpen() }
+    autoOpener.onBlocked = { [weak self] in self?.showBlocked($0) }
     autoOpener.start()
     Task { await watchPermission() }
     Task { [updates] in await updates.keepChecking() }
@@ -86,6 +87,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let text = !turnsOn ? "\(name)里打字不再出译条"
       : bridge.canFill ? "\(name)里打中文就出译条" : "已打开，但要先允许译条：点菜单栏的“译”"
     toast.show(text, near: target)
+  }
+
+  /// 系统不让译条看到按键时，浮条自己出不来，但快捷键照样能用。
+  private func showBlocked(_ isBlocked: Bool) {
+    statusMenu?.isBlocked = isBlocked
+    guard isBlocked else { return }
+    let shortcut = KeyboardShortcuts.getShortcut(for: .openBar).map { "，按 \($0) 打开" } ?? ""
+    toast.show("有软件开着“安全键盘输入”，译条看不到按键\(shortcut)", near: bridge.frontmostTarget(), for: .seconds(4))
   }
 
   /// 系统不通知权限变化，只能自己看。没权限时看得勤一点，用户一允许图标马上恢复。

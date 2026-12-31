@@ -135,6 +135,9 @@ nonisolated package final class TypingTap: @unchecked Sendable {
   private let onEvent: @MainActor @Sendable (Event) -> Void
   /// 只在 init 里、线程启动之前写一次。
   private var tap: CFMachPort?
+  private let count = Atomic<UInt32>(0)
+  /// 一共听到几次按下，用来和系统的计数对。
+  package var heard: UInt32 { count.load(ordering: .relaxed) }
 
   /// 主线程卡住时最多存这么久，然后原样放出去，字不会丢。
   package init?(holdLimit: Duration = .seconds(1), onEvent: @escaping @MainActor @Sendable (Event) -> Void) {
@@ -265,7 +268,15 @@ nonisolated package final class TypingTap: @unchecked Sendable {
     return copy
   }
 
+  /// 测试用：装作坏了。系统有时会让监听收不到按键，却不通知。
+  package func goDeaf() {
+    // 平时收到“被停用”会马上自己打开，要先让它不再打开。
+    state.withLock { $0.revived = 20 }
+    if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+  }
+
   private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    if type == .keyDown { count.add(1, ordering: .relaxed) }
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
       let retry = state.withLock { s in s.revived += 1; return s.revived <= 20 && !s.stopped }
       if retry, let tap { CGEvent.tapEnable(tap: tap, enable: true) }

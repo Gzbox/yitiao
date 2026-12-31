@@ -119,11 +119,18 @@ package final class CaretMemory {
     CGRect(x: window.minX + (window.width >= 700 ? 345 : 24), y: window.minY + 112, width: 0, height: 20)
   }
 
-  /// 当前输入法正显示着的候选窗。只看窗口位置，不看内容。
+  /// 上次看到用户在用的输入法。系统说在用英文键盘时，也要看看它的候选窗：那句话可能是过期的。
+  private static var inputMethod: String?
+
+  /// 输入法正显示着的候选窗。只看窗口位置，不看内容。
   package static func candidateWindow() -> CGRect? {
-    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-          let property = TISGetInputSourceProperty(source, kTISPropertyBundleID) else { return nil }
-    let id = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue() as String
+    if let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+       let type = TISGetInputSourceProperty(source, kTISPropertyInputSourceType),
+       Unmanaged<CFString>.fromOpaque(type).takeUnretainedValue() != kTISTypeKeyboardLayout,
+       let property = TISGetInputSourceProperty(source, kTISPropertyBundleID) {
+      inputMethod = Unmanaged<CFString>.fromOpaque(property).takeUnretainedValue() as String
+    }
+    guard let id = inputMethod else { return nil }
     let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier))
     guard !pids.isEmpty, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return nil }
     for window in list {

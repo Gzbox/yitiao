@@ -480,6 +480,35 @@ struct Rig {
     gate.startedEnglish(); gate.inputSourceChanged(to: "五笔"); #expect(gate.isArmed("a"), "真换了就重新判断")
   }
 
+  @Test func 系统说在用英文键盘_候选窗却出来了_就不信它() {
+    let rules = AppRules(), gate = AutoOpenGate(rules: rules); rules.apps = [AppRule(id: "a")]; gate.isOn = true
+    gate.inputSourceChanged(to: "拼音"); #expect(!gate.provedInputMethod)
+    gate.sawCandidates(in: "a", typedAt: gate.toggles); #expect(gate.provedInputMethod)
+    gate.leftApp(); gate.inputSourceChanged(to: "拼音"); #expect(gate.provedInputMethod, "没真换，还算数")
+    gate.inputSourceChanged(to: "英文"); #expect(!gate.provedInputMethod, "真换了就重新看")
+    gate.sawCandidates(in: "a", typedAt: gate.toggles); gate.startedEnglish(); #expect(!gate.provedInputMethod, "真在打英文")
+  }
+
+  @Test func 没打开的原因说得出来() {
+    let rules = AppRules(), gate = AutoOpenGate(rules: rules); rules.apps = [AppRule(id: "a")]; gate.isOn = true
+    #expect(gate.obstacle(in: "a") == nil)
+    gate.toggledMode(in: "a"); #expect(gate.obstacle(in: "a") == "记着按 ⇧ 切到了英文"); #expect(gate.obstacle(in: "b") == nil)
+    gate.startedEnglish(); #expect(gate.obstacle(in: "a") == "当成在打英文")
+    gate.searchStarted(); #expect(gate.obstacle(in: "a") == "在搜索")
+  }
+
+  @Test func 按了键却没听到_才算失灵() {
+    // 每一步是（系统一共数到几次，监听一共听到几次）。
+    func deaf(_ steps: [(UInt32, UInt32)]) -> [Bool] { var hearing = Hearing(); return steps.map { hearing.isDeaf(pressed: $0.0, heard: $0.1) } }
+    #expect(deaf([(100, 0), (104, 4), (109, 9), (109, 9)]) == [false, false, false, false], "都听到了")
+    #expect(deaf([(100, 0), (104, 0), (109, 0)]) == [false, false, true], "一个都没听到")
+    #expect(deaf([(100, 0), (101, 0), (101, 0), (102, 0), (103, 0)]) == [false, false, false, false, true], "打得慢也看得出来")
+    // 系统的计数慢半拍：听到了三个，下一次才数进去。
+    #expect(deaf([(100, 0), (100, 3), (103, 3), (103, 3), (103, 3)]) == [false, false, false, false, false], "不能误判")
+    #expect(deaf([(100, 0), (104, 0), (109, 1), (112, 1)]) == [false, false, false, false], "又听到了就从头算")
+    #expect(deaf([(.max, 0), (2, 0), (4, 0)]) == [false, false, true], "计数转回零")
+  }
+
   // MARK: 按回车直接发送
 
   @Test func 默认只填入_打开开关才发送() async {

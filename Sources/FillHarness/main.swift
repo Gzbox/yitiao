@@ -55,6 +55,7 @@ while let flag = rest.popFirst() {
   case "--mixed": autoPart = .mixed
   case "--unaware": autoPart = .unaware
   case "--copying": autoPart = .copying
+  case "--unheard": autoPart = .unheard
   case "--part": part = (rest.popFirst() ?? "").split(separator: "/").compactMap { Int($0) }
   // 下面两个由本程序自己拉起子进程时使用。
   case "--target-window": mode = "window"; argument = rest.popFirst() ?? "填入测试窗口"

@@ -6,7 +6,7 @@ import YiTiaoCore
 final class StatusMenu: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let languages = NSMenuItem(title: "译成", action: nil, keyEquivalent: "")
-  private var permission: NSMenuItem?, update: NSMenuItem?, app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
+  private var permission: NSMenuItem?, blocked: NSMenuItem?, update: NSMenuItem?, app: NSMenuItem?, autoOpen: NSMenuItem?, sends: NSMenuItem?
   private let session: BarSession
   private let openBar: () -> Void
   private let toggleAutoOpen: () -> Void
@@ -16,15 +16,19 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
   /// 没权限时打字毫无反应，用户会以为软件坏了。图标上点个点，菜单第一行直接说怎么办。
   var needsPermission = false { didSet { showWhatNeedsAttention() } }
+  /// 有软件开着“安全键盘输入”，系统不让译条看到按键。
+  var isBlocked = false { didSet { showWhatNeedsAttention() } }
   /// 有新版也用同一个点，不弹窗打断打字。
   var newVersion: String? { didSet { showWhatNeedsAttention() } }
 
   private func showWhatNeedsAttention() {
-    let message = needsPermission ? "译条还不能用：要先在系统设置里允许" : newVersion.map { "译条有新版 \($0)" }
+    let message = needsPermission ? "译条还不能用：要先在系统设置里允许"
+      : isBlocked ? "浮条暂时不会自己出来：有软件开着“安全键盘输入”" : newVersion.map { "译条有新版 \($0)" }
     item.button?.image = message == nil ? Self.icon : Self.alertIcon
     item.button?.toolTip = message ?? "译条"
     item.button?.setAccessibilityLabel(message ?? "译条")
     permission?.isHidden = !needsPermission
+    blocked?.isHidden = !isBlocked
     update?.title = newVersion.map { "更新到 \($0)…" } ?? "检查更新…"
   }
 
@@ -78,6 +82,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     menu.delegate = self
     permission = add("还不能用：点这里，在系统设置里允许译条…", #selector(permissionChosen), to: menu)
     permission?.isHidden = true
+    // 只是说明，点不了：译条不知道是哪个软件，也不能替用户关。
+    blocked = menu.addItem(withTitle: "浮条暂时不会自己出来：有软件开着“安全键盘输入”", action: nil, keyEquivalent: "")
+    blocked?.isHidden = true
     let open = add("打开浮条", #selector(openBarChosen), to: menu)
     open.setShortcut(for: .openBar)
     menu.addItem(.separator())
